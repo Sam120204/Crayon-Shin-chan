@@ -1,12 +1,18 @@
-"""Sculpt an authentic, high-detail chibi 3D Crayon Shin-chan in Blender 4.0.
+"""Sculpt a high-detail 3D Crayon Shin-chan in Blender 4.0 faithfully modeled after the Tripo3D H3.1 reference.
 
-Directly modeled after official 3D Crayon Shin-chan proportions:
-- Chibi ~2.2-head proportion (big iconic peanut/potato head, compact boxy red tee & yellow shorts)
-- Narrow rounded upper cranium pinching slightly at eyes, flaring into huge wide bulbous lower cheeks
-- Short buzz-cut black hair cap with crisp curved hairline & sideburn tabs above low-set ears
-- Chunky curved arched caterpillar eyebrows + delicate curved upper eyelid arcs
-- Large close-set vertical-oval anime eyes with black outline rims, bright white sclera, big pupils & sparkle dots
-- Cute low-set circular "O" mouth nestled between the plump cheeks
+Key fidelity details matched across Front, 3/4, Side Profile, Back, and Clay views:
+- Chibi ~2.15-head proportion (head ~45% of total height, compact boxy red tee, wide mustard-yellow shorts)
+- Smooth rounded cranium with iconic forward-projecting lower cheek bulge visible in 3/4 & side profile
+- Seamless 1024x512 painted head texture (baked into GLB) with:
+  * Crisp charcoal-black buzz-cut hair cap, pointed sideburn triangles, clean ear arch & rounded nape
+  * Iconic large round black eyes with big bright white circular centers & thin arched upper eyelid creases
+  * Centered low-set small dark maroon-brown "o" mouth & subtle warm peach skin AO/grain
+- Physically sculpted 3D thick arched black caterpillar eyebrows embossed cleanly on the forehead
+- Sculpted ears with recessed inner concha
+- Boxy bright-red A-line short-sleeve T-shirt with soft rounded tummy & crisp overhanging hem
+- Loose mustard-yellow shorts with wide open cylindrical leg holes
+- Short bare A-pose arms with cute stylized mitten-hands (separated inner thumb)
+- Bare calves, cuffed off-white ankle socks, and bulbous warm ochre-caramel slip-on shoes
 """
 import math
 import os
@@ -18,24 +24,135 @@ if SCRIPT_DIR not in sys.path:
 
 import bpy
 import bmesh
-from mathutils import Vector, Matrix
+import numpy as np
+from mathutils import Vector
+
 from utils import (
     clear_scene,
     clear_mat_cache,
     make_mat,
+    make_textured_mat,
     make_empty,
     assign_mat,
     set_smooth,
     add_sphere,
     add_cylinder,
-    add_box,
     add_subsurf,
     export_glb,
 )
 
+TEX_DIR = os.path.join(SCRIPT_DIR, "textures")
+os.makedirs(TEX_DIR, exist_ok=True)
 
-def create_curved_tube(name, points, radii, segments=14, mat=None, parent=None):
-    """Build a smooth capped 3D curved tube along a sequence of 3D points (for curved brows, eyelids, smile)."""
+
+def generate_tripo_head_texture():
+    """Generate a razor-sharp 1024x512 equirectangular head texture (skin, hair, eyes, eyelids, mouth)."""
+    W, H = 1024, 512
+    u = (np.arange(W, dtype=np.float32) + 0.5) / W
+    # Blender bpy.data.images pixels are bottom-to-top (v=0 at row 0, v=1 at row H-1)
+    v = (np.arange(H, dtype=np.float32) + 0.5) / H
+    U, V = np.meshgrid(u, v)
+
+    # Exact spherical angles matching head UV projection:
+    # phi = 0 is Front (-Y), +/-pi/2 are Right/Left sides, +/-pi is Back (+Y)
+    # theta = 0 is equator, +pi/2 is top crown, -pi/2 is bottom chin
+    phi = (U - 0.5) * (2.0 * math.pi)
+    theta = (V - 0.5) * math.pi
+    abs_phi = np.abs(phi)
+
+    # 1) Base warm peach-tan skin (#F1BA96) with subtle painterly Tripo micro-grain + soft AO
+    rng = np.random.default_rng(42)
+    grain = rng.normal(0.0, 2.2, (H, W, 1)).astype(np.float32)
+    img = np.zeros((H, W, 3), dtype=np.float32)
+    img[:, :, 0] = 242.0
+    img[:, :, 1] = 186.0
+    img[:, :, 2] = 152.0
+
+    # Gentle warm ambient occlusion under chin & jaw
+    chin_ao = np.clip((-theta - 0.55) / 0.65, 0.0, 1.0)
+    img -= chin_ao[:, :, None] * np.array([22.0, 24.0, 22.0], dtype=np.float32)
+
+    # Very subtle warm cheek glow on front-lower cheeks
+    for sgn in (-1.0, 1.0):
+        d_cheek = np.sqrt(((phi - sgn * 0.58) / 0.32) ** 2 + ((theta + 0.24) / 0.24) ** 2)
+        blush = np.exp(-(d_cheek ** 2)) * 0.14
+        img[:, :, 0] += blush * 16.0
+        img[:, :, 1] -= blush * 12.0
+        img[:, :, 2] -= blush * 6.0
+
+    # 2) Crisp Matte Charcoal-Black Buzz-Cut Hair Cap (front arch, sideburn triangles, ear cutout, rounded nape)
+    front_t = np.clip(abs_phi / 0.92, 0.0, 1.0)
+    front_curve = 0.61 - 0.24 * (front_t ** 2.2)
+
+    # Sideburn dip in front of ear (peaking down around abs_phi = 1.08 rad)
+    sideburn_dip = 0.36 * np.exp(-((abs_phi - 1.08) / 0.13) ** 2)
+
+    # Clean arch up & over the ear (around abs_phi = 1.48 rad)
+    ear_arch = 0.22 * np.exp(-((abs_phi - 1.48) / 0.22) ** 2)
+
+    # Back skull sweeps cleanly down behind ears to rounded nape (abs_phi > 1.62 rad -> theta = -0.45)
+    back_blend = 1.0 / (1.0 + np.exp(-(abs_phi - 1.72) * 8.5))
+    nape_curve = -0.46 + 0.06 * np.cos((abs_phi - math.pi) * 2.0)
+
+    side_line = front_curve - sideburn_dip + ear_arch
+    theta_hair = side_line * (1.0 - back_blend) + nape_curve * back_blend
+
+    hair_mask = np.clip((theta - theta_hair) * 55.0 + 0.5, 0.0, 1.0)
+    hair_col = np.array([34.0, 33.0, 37.0], dtype=np.float32)
+    img = img * (1.0 - hair_mask[:, :, None]) + hair_col * hair_mask[:, :, None]
+
+    # 3) Iconic Tripo3D Large Round Black Eyes with Crisp White Circular Centers + Thin Eyelid Arcs
+    eye_phi = 0.265
+    eye_theta = 0.065
+    for sgn in (-1.0, 1.0):
+        ep = phi - sgn * eye_phi
+        et = theta - eye_theta
+
+        # Thin curved upper eyelid crease arc floating right above each eye
+        lid_r = np.sqrt((ep / 0.175) ** 2 + ((et - 0.015) / 0.195) ** 2)
+        lid_ring = np.clip(1.0 - np.abs(lid_r - 1.0) * 18.0, 0.0, 1.0)
+        lid_arc_mask = np.clip((et - 0.065) * 32.0, 0.0, 1.0) * np.clip((0.17 - np.abs(ep)) * 30.0, 0.0, 1.0)
+        lid_alpha = lid_ring * lid_arc_mask * 0.88
+        img = img * (1.0 - lid_alpha[:, :, None]) + np.array([36.0, 30.0, 28.0], dtype=np.float32) * lid_alpha[:, :, None]
+
+        # Large glossy-matte black eye disc (slightly vertical oval, just like step_6!)
+        d_eye = np.sqrt((ep / 0.148) ** 2 + (et / 0.168) ** 2)
+        eye_black = np.clip((1.0 - d_eye) * 36.0 + 0.5, 0.0, 1.0)
+        img = img * (1.0 - eye_black[:, :, None]) + np.array([26.0, 26.0, 30.0], dtype=np.float32) * eye_black[:, :, None]
+
+        # Large crisp white circular center (iconic Crayon Shin-chan style from step_6!)
+        d_white = np.sqrt(((ep + sgn * 0.008) / 0.068) ** 2 + ((et - 0.004) / 0.078) ** 2)
+        eye_white = np.clip((1.0 - d_white) * 32.0 + 0.5, 0.0, 1.0)
+        img = img * (1.0 - eye_white[:, :, None]) + np.array([250.0, 250.0, 252.0], dtype=np.float32) * eye_white[:, :, None]
+
+    # 4) Small Centered Low-Set Dark Maroon-Brown "o" Mouth (step_6 & step_8)
+    m_phi = phi
+    m_theta = theta + 0.395
+    d_mouth = np.sqrt((m_phi / 0.064) ** 2 + (m_theta / 0.056) ** 2)
+    mouth_mask = np.clip((1.0 - d_mouth) * 28.0 + 0.5, 0.0, 1.0)
+    mouth_rim = np.clip((1.0 - np.abs(d_mouth - 0.92) * 8.0), 0.0, 1.0) * 0.35
+    mouth_col = np.array([112.0, 44.0, 38.0], dtype=np.float32)
+    lip_col = np.array([175.0, 92.0, 78.0], dtype=np.float32)
+    img = img * (1.0 - mouth_rim[:, :, None]) + lip_col * mouth_rim[:, :, None]
+    img = img * (1.0 - mouth_mask[:, :, None]) + mouth_col * mouth_mask[:, :, None]
+
+    # Save directly as sRGB PNG using Blender's built-in image API
+    rgb = np.clip(img + grain, 0.0, 255.0) / 255.0
+    rgba = np.ones((H, W, 4), dtype=np.float32)
+    rgba[:, :, :3] = rgb
+
+    out_path = os.path.join(TEX_DIR, "shinchan_head_tripo.png")
+    bimg = bpy.data.images.new("ShinHeadGen", width=W, height=H, alpha=False)
+    bimg.pixels.foreach_set(rgba.ravel())
+    bimg.filepath_raw = out_path
+    bimg.file_format = "PNG"
+    bimg.save()
+    bpy.data.images.remove(bimg)
+    return "shinchan_head_tripo.png"
+
+
+def create_curved_tube(name, points, radii, segments=16, mat=None, parent=None):
+    """Build a smooth capped 3D curved tube along a list of 3D points (for sculpted eyebrows)."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -72,9 +189,12 @@ def create_curved_tube(name, points, radii, segments=14, mat=None, parent=None):
             sn = (s + 1) % segments
             bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
 
-    # Smooth hemispherical end caps
-    start_tip = bm.verts.new(Vector(points[0]) - (Vector(points[1]) - Vector(points[0])).normalized() * (radii[0] if isinstance(radii, (list, tuple)) else radii) * 0.65)
-    end_tip = bm.verts.new(Vector(points[-1]) + (Vector(points[-1]) - Vector(points[-2])).normalized() * (radii[-1] if isinstance(radii, (list, tuple)) else radii) * 0.65)
+    r_start = radii[0] if isinstance(radii, (list, tuple)) else radii
+    r_end = radii[-1] if isinstance(radii, (list, tuple)) else radii
+    t_start = (Vector(points[1]) - Vector(points[0])).normalized()
+    t_end = (Vector(points[-1]) - Vector(points[-2])).normalized()
+    start_tip = bm.verts.new(Vector(points[0]) - t_start * r_start * 0.72)
+    end_tip = bm.verts.new(Vector(points[-1]) + t_end * r_end * 0.72)
     for s in range(segments):
         sn = (s + 1) % segments
         bm.faces.new((rings[0][sn], rings[0][s], start_tip))
@@ -92,124 +212,162 @@ def create_curved_tube(name, points, radii, segments=14, mat=None, parent=None):
     return obj
 
 
-def create_shinchan_peanut_head(name, mat, parent):
-    """Sculpt Shin-chan's unmistakable peanut/potato head with huge bulbous lower cheeks."""
+def _deform_tripo_head_point(nx, ny, nz):
+    """Exact analytical Tripo3D Shin-chan head sculpt matching Front, 3/4, Side Profile & Back views."""
+    # Broad smooth chibi skull (height ~0.43m, width ~0.42m)
+    x = nx * 0.194
+    y = ny * 0.198
+    z = nz * 0.214
+
+    # Slight soft top dome flattening
+    if nz > 0.35:
+        tf = (nz - 0.35) / 0.65
+        z -= 0.012 * (tf ** 1.8)
+
+    # Iconic forward-projecting lower cheek bulge (clearly visible in Tripo3D 3/4 & side profile!)
+    cheek_z = math.exp(-((nz + 0.26) / 0.34) ** 2)
+    if ny < 0.15:
+        front_f = max(0.0, (-ny + 0.15) / 1.15)
+        y -= 0.072 * cheek_z * (front_f ** 1.15)
+
+    # Soft full cheeks widening slightly in front view (NOT pinched!)
+    x *= 1.0 + 0.14 * cheek_z
+
+    # Gentle round chin tuck into the neck at bottom
+    if nz < -0.68:
+        cf = (-nz - 0.68) / 0.32
+        z += 0.024 * (cf ** 1.6)
+        x *= 1.0 - 0.16 * cf
+        y *= 1.0 - 0.10 * cf
+
+    return Vector((x, y, z))
+
+
+def create_tripo_sculpted_head(name, mat, parent):
+    """Create the smooth sculpted Tripo3D head with seam-free spherical UV mapping."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
 
     bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=32, radius=1.0)
+    bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=44, radius=1.0)
+    uv_layer = bm.loops.layers.uv.verify()
 
+    # Store original unit sphere directions for exact UV projection before deforming
+    vert_uvs = {}
     for v in bm.verts:
         nx, ny, nz = v.co.x, v.co.y, v.co.z
-        # Base scale: height ~ 0.42m (z in [-0.20, 0.22])
-        x = nx * 0.162
-        y = ny * 0.155
-        z = nz * 0.208
+        phi = math.atan2(nx, -ny)
+        theta = math.asin(max(-1.0, min(1.0, nz)))
+        u = 0.5 + phi / (2.0 * math.pi)
+        vv = 0.5 + theta / math.pi
+        vert_uvs[v] = (u, vv)
+        v.co = _deform_tripo_head_point(nx, ny, nz)
 
-        # 1) Upper skull: slightly narrower & gently flat-topped dome
-        if nz > 0.15:
-            top_f = (nz - 0.15) / 0.85
-            x *= 1.0 - 0.08 * top_f
-            z *= 1.0 - 0.05 * (top_f ** 2)
-
-        # 2) Subtle peanut pinch right around eye level (nz around 0.18)
-        eye_band = math.exp(-((nz - 0.18) / 0.24) ** 2)
-        x *= 1.0 - 0.07 * eye_band
-
-        # 3) HUGE ICONIC BULBOUS LOWER CHEEKS (peaking around nz = -0.34!)
-        cheek_bell = math.exp(-((nz + 0.34) / 0.36) ** 2)
-        # Wide marshmallow cheeks flaring dramatically sideways!
-        x *= 1.0 + 0.48 * cheek_bell
-        # Plump forward cheek puff on front (-Y) face, slightly softer at nose bridge
-        if ny < 0.15:
-            front_w = max(0.0, (-ny + 0.15) / 1.15)
-            # Slightly fuller cheeks on sides & lower front
-            y -= 0.068 * cheek_bell * (front_w ** 0.85)
-        else:
-            # Slight back-of-head roundness
-            y *= 1.0 + 0.08 * cheek_bell
-
-        # 4) Soft flat minimal chin at very bottom
-        if nz < -0.72:
-            chin_f = (-nz - 0.72) / 0.28
-            z += 0.025 * (chin_f ** 1.6)
-            x *= 1.0 - 0.14 * chin_f
-
-        # Slight authentic cartoon cheek asymmetry (classic Shin-chan silhouette!)
-        if nx > 0 and nz < 0.05:
-            x += 0.012 * cheek_bell * nx
-
-        v.co = Vector((x, y, z))
+    # Assign seam-free UVs (fix back wrap-around seam where u crosses 0/1)
+    for face in bm.faces:
+        us = [vert_uvs[loop.vert][0] for loop in face.loops]
+        crosses_seam = (max(us) - min(us)) > 0.5
+        for loop in face.loops:
+            u, vv = vert_uvs[loop.vert]
+            if crosses_seam and u < 0.5:
+                u += 1.0
+            loop[uv_layer].uv = (u, vv)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
     bm.free()
 
-    obj.location = (0.0, 0.0, 0.205)
+    obj.location = (0.0, 0.0, 0.215)
     assign_mat(obj, mat)
     obj.parent = parent
     set_smooth(obj, True)
     return obj
 
 
-def create_shinchan_hair_cap(name, mat, parent):
-    """Create Shin-chan's crisp short black buzz-cut hair cap with curved forehead hairline & sideburn tabs."""
+def create_sculpted_ear(name, side_sign, mat, parent):
+    """Create a rounded chibi ear with subtle sculpted inner concha depression (matches clay view step_18)."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
 
     bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=32, radius=1.0)
-
-    remove_verts = []
+    bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=16, radius=1.0)
     for v in bm.verts:
         nx, ny, nz = v.co.x, v.co.y, v.co.z
-        # Match upper head deformation with slight +0.008m shell expansion
-        x = nx * 0.168
-        y = ny * 0.162
-        z = nz * 0.214
-        if nz > 0.15:
-            top_f = (nz - 0.15) / 0.85
-            x *= 1.0 - 0.08 * top_f
-            z *= 1.0 - 0.05 * (top_f ** 2)
-        eye_band = math.exp(-((nz - 0.18) / 0.24) ** 2)
-        x *= 1.0 - 0.06 * eye_band
-        cheek_bell = math.exp(-((nz + 0.34) / 0.36) ** 2)
-        x *= 1.0 + 0.25 * cheek_bell
+        x = nx * 0.036
+        y = ny * 0.046
+        z = nz * 0.062
+        # Subtle inner concha scoop facing slightly forward-outward
+        if ny < -0.15 and abs(nz) < 0.65:
+            scoop = max(0.0, (-ny - 0.15) / 0.85) * (1.0 - (nz / 0.65) ** 2)
+            y += 0.015 * scoop
+        v.co = Vector((x, y, z))
 
-        # Crisp curved forehead hairline: high across forehead (-Y), drops neatly on sides & back (+Y)
-        if ny < -0.10:
-            # Front forehead curve (slightly arched upward in middle)
-            min_nz = 0.56 + 0.06 * math.cos(nx * math.pi)
-        elif ny < 0.22:
-            # Temple & sideburn transition
-            t = (ny + 0.10) / 0.32
-            min_nz = 0.56 * (1.0 - t) + 0.08 * t
-        else:
-            # Back buzz-cut hairline
-            min_nz = -0.14
-
-        if nz < min_nz:
-            remove_verts.append(v)
-        else:
-            v.co = Vector((x, y, z))
-
-    if remove_verts:
-        bmesh.ops.delete(bm, geom=remove_verts, context="VERTS")
-
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
     bm.free()
 
-    obj.location = (0.0, 0.004, 0.209)
+    obj.location = (side_sign * 0.208, 0.018, 0.180)
+    obj.rotation_euler = (0.0, side_sign * 0.14, side_sign * -0.15)
     assign_mat(obj, mat)
     obj.parent = parent
     set_smooth(obj, True)
+    return obj
 
-    mod = obj.modifiers.new(name="Solidify", type="SOLIDIFY")
-    mod.thickness = 0.012
-    mod.offset = 1.0
+
+def create_boxy_red_shirt(name, mat, parent):
+    """Sculpt Tripo3D's smooth boxy A-line red T-shirt with cute belly curve and overhanging straight hem."""
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+
+    bm = bmesh.new()
+    segs = 36
+    # Profile slices from bottom hem (z=0.0) to collar (z=0.255): (z, rx, ry, y_shift)
+    slices = [
+        (0.000, 0.156, 0.132, -0.008),  # straight overhanging hem
+        (0.018, 0.158, 0.136, -0.010),
+        (0.075, 0.154, 0.142, -0.016),  # soft cute baby tummy curve in profile!
+        (0.145, 0.144, 0.132, -0.010),
+        (0.205, 0.132, 0.118, -0.004),
+        (0.242, 0.112, 0.102, 0.000),   # rounded shoulder top
+        (0.258, 0.074, 0.070, 0.000),   # crew collar opening
+    ]
+
+    rings = []
+    for z, rx, ry, ysh in slices:
+        ring = []
+        for i in range(segs):
+            ang = 2.0 * math.pi * i / segs
+            # Slightly boxy rounded-rectangle cross-section
+            ca, sa = math.cos(ang), math.sin(ang)
+            px = math.copysign(abs(ca) ** 0.88, ca) * rx
+            py = math.copysign(abs(sa) ** 0.90, sa) * ry + ysh
+            ring.append(bm.verts.new((px, py, z)))
+        rings.append(ring)
+
+    for r_i in range(len(rings) - 1):
+        r0, r1 = rings[r_i], rings[r_i + 1]
+        for i in range(segs):
+            inext = (i + 1) % segs
+            bm.faces.new((r0[i], r0[inext], r1[inext], r1[i]))
+
+    # Cap bottom hem cleanly so overhang looks solid from below
+    bot_center = bm.verts.new((0.0, -0.008, 0.012))
+    top_center = bm.verts.new((0.0, 0.0, 0.254))
+    for i in range(segs):
+        inext = (i + 1) % segs
+        bm.faces.new((rings[0][inext], rings[0][i], bot_center))
+        bm.faces.new((rings[-1][i], rings[-1][inext], top_center))
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
+
+    assign_mat(obj, mat)
+    obj.parent = parent
+    set_smooth(obj, True)
     return obj
 
 
@@ -217,209 +375,169 @@ def build_shinchan():
     clear_scene()
     clear_mat_cache()
 
-    # Authentic TV Anime / Shiro of Coal Town Color Palette
-    mat_skin = make_mat("Shin_Skin", "#FFE2C4", roughness=0.72)
-    mat_hair = make_mat("Shin_Hair", "#18191D", roughness=0.85)
-    mat_black = make_mat("Shin_InkBlack", "#121316", roughness=0.28)
-    mat_white = make_mat("Shin_White", "#FFFFFF", roughness=0.22)
-    mat_blush = make_mat("Shin_Blush", "#FF9DA4", roughness=0.78)
-    mat_mouth_in = make_mat("Shin_MouthDark", "#9E2430", roughness=0.45)
-    mat_mouth_lip = make_mat("Shin_MouthLip", "#E24D5A", roughness=0.52)
-    mat_shirt = make_mat("Shin_RedShirt", "#E6332D", roughness=0.66)
-    mat_shirt_trim = make_mat("Shin_RedCollar", "#C9241F", roughness=0.72)
-    mat_shorts = make_mat("Shin_YellowShorts", "#FFD72E", roughness=0.66)
-    mat_sock = make_mat("Shin_WhiteSock", "#FAFBFD", roughness=0.78)
-    mat_shoe = make_mat("Shin_YellowShoe", "#FFCE22", roughness=0.45)
-    mat_sole = make_mat("Shin_ShoeSole", "#F2F0EA", roughness=0.72)
+    head_tex_file = generate_tripo_head_texture()
+
+    # Exact Tripo3D H3.1 Color Palette
+    mat_head = make_textured_mat("Shin_TripoHead", head_tex_file, roughness=0.76)
+    mat_skin = make_mat("Shin_Skin", "#F1BA96", roughness=0.76)
+    mat_brow = make_mat("Shin_Brow", "#201F23", roughness=0.82)
+    mat_shirt = make_mat("Shin_RedShirt", "#D63B34", roughness=0.72)
+    mat_shorts = make_mat("Shin_MustardShorts", "#DFBF67", roughness=0.74)
+    mat_sock = make_mat("Shin_WhiteSock", "#F4F3EE", roughness=0.78)
+    mat_shoe = make_mat("Shin_OchreShoe", "#C67E2B", roughness=0.58)
+    mat_sole = make_mat("Shin_ShoeSole", "#A6651F", roughness=0.76)
 
     root = make_empty("Shinchan_Root", (0, 0, 0))
 
-    # --- PELVIS & BOXY YELLOW SHORTS (Z = 0.26) ---
-    pelvis = make_empty("Pelvis", (0, 0, 0.26), parent=root)
-    shorts = add_cylinder(
+    # --- PELVIS & LOOSE MUSTARD-YELLOW SHORTS (Z = 0.27) ---
+    pelvis = make_empty("Pelvis", (0, 0, 0.27), parent=root)
+    shorts_top = add_cylinder(
         "Shorts_Waist",
-        radius=0.132,
-        radius_top=0.122,
-        depth=0.125,
-        location=(0, 0, 0.0),
+        radius=0.148,
+        radius_top=0.140,
+        depth=0.115,
+        location=(0, -0.006, 0.012),
         mat=mat_shorts,
         parent=pelvis,
     )
-    add_subsurf(shorts, 1)
-    # Cute rounded cheeks for Butt Dance (屁屁舞)
-    add_sphere("Butt_L", 0.064, location=(-0.052, 0.068, -0.015), scale=(0.95, 0.9, 0.9), mat=mat_shorts, parent=pelvis)
-    add_sphere("Butt_R", 0.064, location=(0.052, 0.068, -0.015), scale=(0.95, 0.9, 0.9), mat=mat_shorts, parent=pelvis)
-    add_cylinder("Shorts_LegL", 0.068, 0.072, radius_top=0.074, location=(-0.068, 0, -0.052), mat=mat_shorts, parent=pelvis)
-    add_cylinder("Shorts_LegR", 0.068, 0.072, radius_top=0.074, location=(0.068, 0, -0.052), mat=mat_shorts, parent=pelvis)
+    add_subsurf(shorts_top, 1)
 
-    # --- STUBBY CHIBI LEGS, WHITE SOCKS & YELLOW SNEAKERS (Pivot Z = 0.21) ---
-    for side, sx in [("L", -0.068), ("R", 0.068)]:
-        leg = make_empty(f"Leg_{side}", (sx, 0.0, 0.21), parent=root)
-        add_cylinder(f"Thigh_{side}", 0.036, 0.105, radius_top=0.042, location=(0, 0, -0.055), mat=mat_skin, parent=leg)
-        # Cute rolled white sock
-        add_cylinder(f"Sock_{side}", 0.040, 0.058, radius_top=0.044, location=(0, 0, -0.125), mat=mat_sock, parent=leg)
-        # Sculpted rounded yellow slip-on shoe (resting cleanly on Z=0 -> local z=-0.21)
+    # Wide loose cylindrical shorts leg openings (iconic gap around bare calves, matching step_6 & step_18!)
+    for side, sx in [("L", -0.072), ("R", 0.072)]:
+        sleg = add_cylinder(
+            f"Shorts_Leg{side}",
+            radius=0.078,
+            radius_top=0.074,
+            depth=0.105,
+            location=(sx, -0.005, -0.052),
+            rotation=(0, 0.08 if side == "L" else -0.08, 0),
+            mat=mat_shorts,
+            parent=pelvis,
+        )
+        add_subsurf(sleg, 1)
+
+    # Subtle rounded bottom for Butt Dance animation
+    add_sphere("Butt_L", 0.062, location=(-0.052, 0.070, -0.005), scale=(0.95, 0.85, 0.88), mat=mat_shorts, parent=pelvis)
+    add_sphere("Butt_R", 0.062, location=(0.052, 0.070, -0.005), scale=(0.95, 0.85, 0.88), mat=mat_shorts, parent=pelvis)
+
+    # --- STRAIGHT BARE CALVES, CUFFED WHITE SOCKS & BULBOUS OCHRE SLIP-ON SHOES (Pivot Z = 0.20) ---
+    for side, sx in [("L", -0.074), ("R", 0.074)]:
+        leg = make_empty(f"Leg_{side}", (sx, 0.0, 0.20), parent=root)
+        toe_yaw = 0.24 if side == "L" else -0.24  # cute relaxed standing toe-out stance (step_6!)
+
+        # Bare leg / calf
+        add_cylinder(f"Thigh_{side}", 0.031, 0.095, radius_top=0.038, location=(0, 0, -0.048), mat=mat_skin, parent=leg)
+        # Cuffed off-white ankle sock
+        add_cylinder(f"Sock_{side}", 0.032, 0.062, radius_top=0.036, location=(0, 0, -0.118), mat=mat_sock, parent=leg)
+        add_cylinder(f"SockCuff_{side}", 0.038, 0.012, location=(0, 0, -0.090), mat=mat_sock, parent=leg)
+
+        # Warm ochre-caramel rounded bulbous slip-on shoe (flat sole planted at Z=0 -> local z=-0.20)
+        shoe_grp = make_empty(f"ShoeGrp_{side}", (0, -0.026, -0.168), parent=leg)
+        shoe_grp.rotation_euler = (0, 0, toe_yaw)
         add_sphere(
             f"Shoe_{side}",
-            0.050,
-            location=(0, -0.030, -0.174),
-            scale=(0.96, 1.52, 0.72),
+            0.044,
+            location=(0, 0, 0.0),
+            scale=(0.96, 1.54, 0.70),
             mat=mat_shoe,
-            parent=leg,
+            parent=shoe_grp,
+        )
+        # Slightly upturned rounded toe bump
+        add_sphere(
+            f"ShoeToe_{side}",
+            0.034,
+            location=(0, -0.044, 0.006),
+            scale=(0.96, 1.05, 0.64),
+            mat=mat_shoe,
+            parent=shoe_grp,
         )
         add_cylinder(
             f"ShoeSole_{side}",
-            0.048,
-            0.018,
-            location=(0, -0.026, -0.201),
+            0.042,
+            0.014,
+            location=(0, -0.006, -0.025),
             mat=mat_sole,
-            parent=leg,
-        )
-        add_sphere(
-            f"ShoeToe_{side}",
-            0.036,
-            location=(0, -0.078, -0.180),
-            scale=(1.0, 0.85, 0.62),
-            mat=mat_white,
-            parent=leg,
+            parent=shoe_grp,
         )
 
-    # --- BOXY BRIGHT RED T-SHIRT TORSO (Child of Pelvis) ---
-    torso = make_empty("Torso", (0, 0, 0.045), parent=pelvis)
-    shirt = add_cylinder(
-        "Shirt_Body",
-        radius=0.148,
-        radius_top=0.114,
-        depth=0.255,
-        location=(0, 0, 0.128),
-        mat=mat_shirt,
-        parent=torso,
-    )
-    add_subsurf(shirt, 1)
-    add_sphere("Shirt_Belly", 0.138, location=(0, -0.012, 0.078), scale=(1.04, 0.94, 0.82), mat=mat_shirt, parent=torso)
-    # Crew collar & short neck
-    add_cylinder("Shirt_Collar", 0.082, 0.030, location=(0, 0, 0.252), mat=mat_shirt_trim, parent=torso)
-    add_cylinder("Neck", 0.048, 0.055, location=(0, 0, 0.275), mat=mat_skin, parent=torso)
+    # --- BOXY BRIGHT-RED T-SHIRT TORSO (Child of Pelvis at +0.035 -> world Z = 0.305) ---
+    torso = make_empty("Torso", (0, 0, 0.035), parent=pelvis)
+    create_boxy_red_shirt("Shirt_Body", mat_shirt, torso)
+    # Solid tucked neck connecting torso collar cleanly into the head base
+    add_cylinder("Neck", 0.056, 0.105, location=(0, 0, 0.270), mat=mat_skin, parent=torso)
 
-    # --- ARMS WITH CHUBBY LITTLE HANDS & FINGERS ---
-    for side, sx in [("L", -0.135), ("R", 0.135)]:
-        arm = make_empty(f"Arm_{side}", (sx, 0.0, 0.218), parent=torso)
+    # --- SHORT STUBBY A-POSE ARMS & CUTE MITTEN-THUMB HANDS (step_6, step_8, step_18) ---
+    for side, sx in [("L", -0.128), ("R", 0.128)]:
+        arm = make_empty(f"Arm_{side}", (sx, -0.012, 0.212), parent=torso)
         sign = -1.0 if side == "L" else 1.0
-        tilt = 0.52 * (-sign)  # arms angled playfully outward
-        # Red short sleeve
-        add_cylinder(
+        tilt = -sign * 0.42  # relaxed natural downward A-pose!
+
+        # Seamless flared red short sleeve
+        sleeve = add_cylinder(
             f"Sleeve_{side}",
-            0.048,
-            0.095,
-            radius_top=0.054,
-            location=(sign * 0.035, 0, -0.028),
+            radius=0.046,
+            radius_top=0.040,
+            depth=0.105,
+            location=(sign * 0.028, 0, -0.035),
             rotation=(0, tilt, 0),
             mat=mat_shirt,
             parent=arm,
         )
-        # Smooth skin arm
+        add_subsurf(sleeve, 1)
+
+        # Short stubby bare forearm
         add_cylinder(
             f"Forearm_{side}",
-            0.029,
-            0.135,
-            radius_top=0.033,
-            location=(sign * 0.088, 0, -0.102),
-            rotation=(0, tilt * 0.72, 0),
+            radius=0.027,
+            radius_top=0.032,
+            depth=0.115,
+            location=(sign * 0.062, -0.006, -0.112),
+            rotation=(0.06, tilt * 0.65, 0),
             mat=mat_skin,
             parent=arm,
         )
-        # Cute chubby hand + thumb + fingers
-        hx, hy, hz = sign * 0.122, -0.008, -0.168
-        add_sphere(f"Hand_{side}", 0.034, location=(hx, hy, hz), scale=(1.05, 0.88, 1.02), mat=mat_skin, parent=arm)
-        add_sphere(f"Thumb_{side}", 0.015, location=(hx - sign * 0.016, hy - 0.020, hz + 0.008), scale=(0.9, 1.3, 0.9), mat=mat_skin, parent=arm)
-        for fi, foff in enumerate([-0.016, 0.0, 0.016]):
-            add_sphere(f"Finger_{side}_{fi}", 0.011, location=(hx + sign * 0.018, hy + foff * 0.7, hz - 0.022), scale=(0.8, 0.8, 1.4), mat=mat_skin, parent=arm)
 
-    # --- ICONIC PEANUT-CHEEK HEAD (Pivot at neck top, world Z ~ 0.59) ---
-    head = make_empty("Head", (0, 0, 0.285), parent=torso)
-    create_shinchan_peanut_head("Head_Skin", mat_skin, head)
-    create_shinchan_hair_cap("Head_Hair", mat_hair, head)
+        # Stylized simplified rounded mitten-hand with distinct inner thumb (step_6 & step_18!)
+        hx, hy, hz = sign * 0.082, -0.012, -0.174
+        add_sphere(f"Hand_{side}", 0.034, location=(hx, hy, hz), scale=(0.94, 0.86, 1.08), mat=mat_skin, parent=arm)
+        add_sphere(
+            f"Thumb_{side}",
+            0.016,
+            location=(hx - sign * 0.024, hy - 0.014, hz + 0.008),
+            scale=(0.88, 1.15, 0.95),
+            mat=mat_skin,
+            parent=arm,
+        )
 
-    # Low-set cute round ears (classic Shin-chan ear placement!)
-    add_sphere("Ear_L", 0.046, location=(-0.188, 0.015, 0.195), scale=(0.55, 0.88, 1.12), mat=mat_skin, parent=head)
-    add_sphere("Ear_R", 0.046, location=(0.188, 0.015, 0.195), scale=(0.55, 0.88, 1.12), mat=mat_skin, parent=head)
-    # Crisp sideburn tabs in front of ears
-    add_box("Sideburn_L", (0.016, 0.030, 0.048), (-0.166, -0.025, 0.242), mat=mat_hair, parent=head, bevel=0.006)
-    add_box("Sideburn_R", (0.016, 0.030, 0.048), (0.166, -0.025, 0.242), mat=mat_hair, parent=head, bevel=0.006)
+    # --- TRIPO3D-FAITHFUL HEAD + SCULPTED EARS + 3D ARCHED CATERPILLAR EYEBROWS ---
+    head = make_empty("Head", (0, 0, 0.242), parent=torso)
+    create_tripo_sculpted_head("Head_Skin", mat_head, head)
+    create_sculpted_ear("Ear_L", -1.0, mat_skin, head)
+    create_sculpted_ear("Ear_R", 1.0, mat_skin, head)
 
-    # --- CHUNKY CURVED ARCHED CATERPILLAR EYEBROWS (Signature #1!) ---
-    # Curved 3D arches following the forehead contour!
-    brow_pts_r = [
-        (0.016, -0.158, 0.308),
-        (0.044, -0.161, 0.326),
-        (0.076, -0.154, 0.325),
-        (0.106, -0.136, 0.304),
+    # Sculpted 3D thick arched black caterpillar eyebrows embossed cleanly onto the forehead (step_6, step_8, step_18!)
+    def brow_point(phi_deg, theta_deg, lift=0.008):
+        p = math.radians(phi_deg)
+        t = math.radians(theta_deg)
+        nx = math.cos(t) * math.sin(p)
+        ny = -math.cos(t) * math.cos(p)
+        nz = math.sin(t)
+        pt = _deform_tripo_head_point(nx, ny, nz)
+        # Offset outward slightly along surface direction and add head mesh center Z (0.215)
+        out = Vector((nx, ny, nz)).normalized() * lift
+        return (pt.x + out.x, pt.y + out.y, pt.z + out.z + 0.215)
+
+    brow_r_pts = [
+        brow_point(7.5, 21.5, 0.009),
+        brow_point(14.0, 26.8, 0.010),
+        brow_point(22.5, 27.5, 0.010),
+        brow_point(30.5, 22.8, 0.009),
+        brow_point(36.0, 17.5, 0.008),
     ]
-    brow_pts_l = [(-x, y, z) for (x, y, z) in brow_pts_r]
-    brow_radii = [0.018, 0.021, 0.020, 0.016]
-    create_curved_tube("Eyebrow_R", brow_pts_r, brow_radii, mat=mat_black, parent=head)
-    create_curved_tube("Eyebrow_L", brow_pts_l, brow_radii, mat=mat_black, parent=head)
-
-    # --- DELICATE CURVED UPPER EYELID ARCS (Signature #2 — makes it unmistakably Shin-chan!) ---
-    lid_pts_r = [
-        (0.022, -0.160, 0.270),
-        (0.056, -0.166, 0.285),
-        (0.092, -0.152, 0.271),
-    ]
-    lid_pts_l = [(-x, y, z) for (x, y, z) in lid_pts_r]
-    create_curved_tube("Eyelid_R", lid_pts_r, 0.0055, mat=mat_black, parent=head)
-    create_curved_tube("Eyelid_L", lid_pts_l, 0.0055, mat=mat_black, parent=head)
-
-    # --- LARGE CLOSE-SET VERTICAL-OVAL ANIME EYES (Signature #3!) ---
-    for side, ex in [("L", -0.056), ("R", 0.056)]:
-        yaw = 0.20 if side == "L" else -0.20
-        # Bold black outer eye border
-        add_sphere(
-            f"EyeRim_{side}",
-            0.044,
-            location=(ex, -0.152, 0.228),
-            scale=(0.94, 0.42, 1.12),
-            rotation=(0, 0, yaw),
-            mat=mat_black,
-            parent=head,
-        )
-        # Pure bright white vertical-oval sclera
-        add_sphere(
-            f"EyeWhite_{side}",
-            0.038,
-            location=(ex, -0.162, 0.228),
-            scale=(0.90, 0.36, 1.08),
-            rotation=(0, 0, yaw),
-            mat=mat_white,
-            parent=head,
-        )
-        # Huge glossy black oval pupil
-        add_sphere(
-            f"EyePupil_{side}",
-            0.028,
-            location=(ex * 0.96, -0.172, 0.224),
-            scale=(0.92, 0.32, 1.08),
-            rotation=(0, 0, yaw),
-            mat=mat_black,
-            parent=head,
-        )
-        # Crisp bright white anime sparkle highlight!
-        add_sphere(
-            f"EyeHighlight_{side}",
-            0.011,
-            location=(ex - 0.008, -0.181, 0.236),
-            scale=(1.0, 0.45, 1.0),
-            mat=mat_white,
-            parent=head,
-        )
-
-    # --- SOFT PINK CHEEK BLUSH ACCENTS ---
-    add_sphere("Blush_L", 0.032, location=(-0.155, -0.172, 0.145), scale=(1.25, 0.28, 0.65), rotation=(0, 0, 0.48), mat=mat_blush, parent=head)
-    add_sphere("Blush_R", 0.032, location=(0.155, -0.172, 0.145), scale=(1.25, 0.28, 0.65), rotation=(0, 0, -0.48), mat=mat_blush, parent=head)
-
-    # --- CUTE LOW-SET CIRCULAR "O" MOUTH NESTLED BETWEEN THE BULBOUS CHEEKS ---
-    add_sphere("Mouth_Rim", 0.027, location=(0.0, -0.194, 0.088), scale=(1.05, 0.36, 0.96), mat=mat_mouth_lip, parent=head)
-    add_sphere("Mouth_Inner", 0.021, location=(0.0, -0.200, 0.088), scale=(1.0, 0.32, 0.90), mat=mat_mouth_in, parent=head)
+    brow_l_pts = [(-x, y, z) for (x, y, z) in brow_r_pts]
+    brow_radii = [0.017, 0.022, 0.022, 0.019, 0.014]
+    create_curved_tube("Eyebrow_R", brow_r_pts, brow_radii, mat=mat_brow, parent=head)
+    create_curved_tube("Eyebrow_L", brow_l_pts, brow_radii, mat=mat_brow, parent=head)
 
     out_dir = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "public", "models"))
     os.makedirs(out_dir, exist_ok=True)

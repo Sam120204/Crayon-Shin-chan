@@ -103,7 +103,8 @@ export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
         shadow-camera-bottom={-13}
         shadow-camera-near={1}
         shadow-camera-far={45}
-        shadow-bias={-0.0004}
+        shadow-bias={-0.0002}
+        shadow-normalBias={0.045}
       />
 
       {/* Soft Kasukabe Horizon Ground Plane extending outside the plot */}

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
 import type { ShinchanEmote, VisualStyle } from '../types/world';
-import { applyVisualStyle, attachCharacterOutlines } from '../utils/toonMaterial';
+import { applyVisualStyle } from '../utils/toonMaterial';
 
 export interface ShinchanStateRef {
   position: THREE.Vector3;
@@ -100,6 +100,12 @@ export function ShinchanController({
       if (obj instanceof THREE.Mesh) {
         obj.castShadow = true;
         obj.receiveShadow = true;
+        const mat = obj.material as THREE.MeshStandardMaterial;
+        if (mat?.map) {
+          mat.map.wrapS = THREE.RepeatWrapping;
+          mat.map.wrapT = THREE.ClampToEdgeWrapping;
+          mat.map.needsUpdate = true;
+        }
       }
     });
     return cloned;
@@ -132,7 +138,6 @@ export function ShinchanController({
 
   useEffect(() => {
     applyVisualStyle(scene, visualStyle);
-    attachCharacterOutlines(scene, visualStyle === 'toon', 0.0085, '#241812');
   }, [scene, visualStyle]);
 
   // Apply teleport requests from Room Navigator
