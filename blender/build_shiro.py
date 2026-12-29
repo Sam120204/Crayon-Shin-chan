@@ -1,379 +1,176 @@
-"""Sculpt an authentic 3D Shiro (小白) in Blender 4.0 faithfully matching the classic Crayon Shin-chan reference.
-
-Key fidelity details matched to the user's reference image:
-- Huge wide cotton-cloud shaped white head (wider than body!) with gentle organic fluffy contour ripples
-- Seamless 1024x512 painted head texture (baked into GLB) with:
-  * High, wide, thin curved black eyebrow arches (⌒   ⌒)
-  * Small wide-set round black dot eyes (•       •)
-  * Iconic wide rounded horizontal black nose/mouth bar with subtle central notch
-- Playful wavy cloud-shaped white ears flaring outward to the sides
-- Classic bright royal-blue collar (no oversized bell)
-- Adorable compact sitting puppy body with stubby front legs, plump tucked hind haunches & paws
-- Fluffy upward-curled comma-shaped wagging tail
-"""
+"""Shiro in the four-paw standing pose. The head and torso turn independently."""
 import math
-import os
 import sys
-
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, SCRIPT_DIR)
+from pathlib import Path
 
 import bpy
-import bmesh
-import numpy as np
-from mathutils import Vector
 
-from utils import (
-    clear_scene,
-    clear_mat_cache,
-    make_mat,
-    make_textured_mat,
-    make_empty,
-    assign_mat,
-    set_smooth,
-    add_sphere,
-    add_cylinder,
-    add_subsurf,
-    export_glb,
-)
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
-TEX_DIR = os.path.join(SCRIPT_DIR, "textures")
-os.makedirs(TEX_DIR, exist_ok=True)
+from character_shapes import Face, SIDES, UNIT, export_character, joint, loft, sweep
+from utils import add_sphere, clear_mat_cache, clear_scene, make_mat
 
 
-def generate_shiro_head_texture():
-    """Generate a crisp 1024x512 equirectangular head texture for Shiro's iconic face."""
-    W, H = 1024, 512
-    u = (np.arange(W, dtype=np.float32) + 0.5) / W
-    v = (np.arange(H, dtype=np.float32) + 0.5) / H
-    U, V = np.meshgrid(u, v)
-
-    # phi = 0 is Front (-Y), +/-pi/2 are Right/Left sides, +/-pi is Back (+Y)
-    # theta = 0 is equator, +pi/2 is crown, -pi/2 is bottom chin
-    phi = (U - 0.5) * (2.0 * math.pi)
-    theta = (V - 0.5) * math.pi
-
-    # 1) Soft velvety cotton-white fur (#FDFDFC) with ultra-subtle painterly cotton grain + soft chin AO
-    rng = np.random.default_rng(77)
-    grain = rng.normal(0.0, 1.5, (H, W, 1)).astype(np.float32)
-    img = np.zeros((H, W, 3), dtype=np.float32)
-    img[:, :, 0] = 252.0
-    img[:, :, 1] = 252.0
-    img[:, :, 2] = 251.0
-
-    chin_ao = np.clip((-theta - 0.62) / 0.65, 0.0, 1.0)
-    img -= chin_ao[:, :, None] * np.array([16.0, 15.0, 12.0], dtype=np.float32)
-
-    ink = np.array([22.0, 22.0, 26.0], dtype=np.float32)
-
-    # 2) Iconic Wide-Set Small Round Black Dot Eyes + Big High Curved Eyebrow Arches (⌒   ⌒)
-    # Matching the attached Shiro reference image!
-    for sgn in (-1.0, 1.0):
-        # Eye dots sit fairly wide apart and slightly below equator
-        eye_p = sgn * 0.44
-        eye_t = -0.02
-        # Account for wide horizontal head aspect ratio (rx > rz -> compress phi slightly so dots look round)
-        d_eye = np.sqrt(((phi - eye_p) / 0.068) ** 2 + ((theta - eye_t) / 0.088) ** 2)
-        eye_mask = np.clip((1.0 - d_eye) * 28.0 + 0.5, 0.0, 1.0)
-        img = img * (1.0 - eye_mask[:, :, None]) + ink * eye_mask[:, :, None]
-
-        # Big high curved eyebrow arch curving gracefully up & over each eye (matches reference!)
-        # Center of arch sits slightly above & inward of the eye dot
-        arc_p = sgn * 0.42
-        arc_t = 0.06
-        ap = phi - arc_p
-        at = theta - arc_t
-        r_arc = np.sqrt((ap / 0.255) ** 2 + (at / 0.345) ** 2)
-        ring = np.clip(1.0 - np.abs(r_arc - 1.0) * 14.5, 0.0, 1.0)
-        # Keep the top dome arc sweeping higher on the inner side and curving down past the outer side
-        ang = np.arctan2(at / 0.345, (sgn * ap) / 0.255)  # 0=outer, pi/2=top, pi=inner
-        arc_span = np.clip((ang + 0.12) * 18.0, 0.0, 1.0) * np.clip((2.58 - ang) * 18.0, 0.0, 1.0)
-        brow_alpha = ring * arc_span
-        img = img * (1.0 - brow_alpha[:, :, None]) + ink * brow_alpha[:, :, None]
-
-    # 3) Iconic Wide Rounded Horizontal Black Nose-Bar / Mouth with Subtle Center Dip (from reference!)
-    # Capsule / twin-lobe rounded horizontal bar centered at phi = 0, theta = -0.34
-    bar_half_w = 0.175
-    bar_t = -0.345
-    # Slight cute upward wave at center + rounded ends
-    clamped_p = np.clip(phi, -bar_half_w, bar_half_w)
-    # Gentle arch curve following the reference's slightly curved black snout bar
-    bar_curve_t = bar_t - 0.018 * (clamped_p / bar_half_w) ** 2 + 0.012 * np.exp(-((phi / 0.06) ** 2))
-    d_bar = np.sqrt(((phi - clamped_p) / 0.055) ** 2 + ((theta - bar_curve_t) / 0.068) ** 2)
-    bar_mask = np.clip((1.0 - d_bar) * 28.0 + 0.5, 0.0, 1.0)
-    img = img * (1.0 - bar_mask[:, :, None]) + ink * bar_mask[:, :, None]
-
-    # Save directly via Blender's native image API
-    rgb = np.clip(img + grain, 0.0, 255.0) / 255.0
-    rgba = np.ones((H, W, 4), dtype=np.float32)
-    rgba[:, :, :3] = rgb
-
-    out_path = os.path.join(TEX_DIR, "shiro_head_anime.png")
-    bimg = bpy.data.images.new("ShiroHeadGen", width=W, height=H, alpha=False)
-    bimg.pixels.foreach_set(rgba.ravel())
-    bimg.filepath_raw = out_path
-    bimg.file_format = "PNG"
-    bimg.save()
-    bpy.data.images.remove(bimg)
-    return "shiro_head_anime.png"
+def cotton(x, y, z):
+    # Vary the outline continuously in object space, including both poles.
+    a = math.atan2(z-43, x)
+    edge = min(1.0, math.hypot(x/62, (z-43)/44)) ** 3
+    wave = (1.0 * math.sin(17*a + y/36) + 0.58 * math.cos(24*a - y/32)
+            + 0.36 * math.sin(9*a + y/11)) * edge
+    return x + wave*math.cos(a), y, z + wave*math.sin(a)
 
 
-def create_fluffy_cloud_head(name, mat, parent):
-    """Sculpt Shiro's signature huge wide fluffy cotton-cloud head with gentle organic puff ripples."""
-    mesh = bpy.data.meshes.new(name + "_Mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
+def build_head(body, fur, ink):
+    head = joint('Shiro_Head', body, (-30, -8, 66))
+    skull = loft('Head_Sculpt', head, fur, [
+        (0, 6, 6, 0, -5), (2, 28, 20, 0, -5), (7, 47, 31, 0, -4),
+        (17, 59, 37, 0, -3), (32, 63, 42, 0, -2), (45, 61, 45, 0, 0),
+        (63, 53, 39, 0, 1), (77, 38, 29, 0, 1), (86, 20, 15, 0, 1),
+        (88, 6, 5, 0, 0)
+    ], steps=36, smooth=2)
+    # Apply the ripples after subdivision to avoid smoothing them out at the crown.
+    bpy.context.view_layer.objects.active = skull
+    bpy.ops.object.modifier_apply(modifier=skull.modifiers[0].name)
+    for vertex in skull.data.vertices:
+        x, y, z = vertex.co / UNIT
+        vertex.co = [v*UNIT for v in cotton(x, y, z)]
+    skull.data.update()
+    face = Face(skull)
 
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=60, v_segments=40, radius=1.0)
-    uv_layer = bm.loops.layers.uv.verify()
+    for side, sign in SIDES:
+        # The narrow root sits high on the crown, then floats away from the cheek.
+        ear = joint('Shiro_Ear_' + side, head, (sign*40, 0, 70))
+        sweep('Ear_Tuft_' + side, ear, fur, [
+            (sign*-4, 0, -1, 2, 2), (sign*3, 0, 3, 4, 4),
+            (sign*10, 0, 4, 6, 6), (sign*16, -1, 4, 4.7, 6),
+            (sign*22, -2, 2, 7.4, 8), (sign*27, -2, 0, 6, 8),
+            (sign*33, -3, -3, 8.3, 9), (sign*40, -4, -8, 7.5, 8),
+            (sign*43, -4, -12, 5.8, 6), (sign*43, -4, -15, 2.5, 3),
+        ], smooth=2)
+        face.oval('Eye_' + side, ink, sign*35, 44, 3.65, 3.75)
+        arch = []
+        for i in range(21):
+            t = i/20
+            arch.append((sign*(20+26*t), 59-9*t+12*math.sin(math.pi*t)**0.78,
+                         0.56+0.42*math.sin(math.pi*t)**0.4))
+        face.line('Eyebrow_' + side, ink, arch, 0.55)
 
-    vert_uvs = {}
-    for v in bm.verts:
-        nx, ny, nz = v.co.x, v.co.y, v.co.z
-        phi = math.atan2(nx, -ny)
-        theta = math.asin(max(-1.0, min(1.0, nz)))
-        u = 0.5 + phi / (2.0 * math.pi)
-        vv = 0.5 + theta / math.pi
-        vert_uvs[v] = (u, vv)
-
-        # Wide cotton-cloud silhouette (much wider than tall — classic Shiro!)
-        x = nx * 0.178
-        y = ny * 0.132
-        z = nz * 0.124
-
-        # Extra plump rounded lower cheeks (matches attached reference silhouette!)
-        if nz < 0.15:
-            cheek_f = math.exp(-((nz + 0.25) / 0.45) ** 2)
-            x *= 1.0 + 0.10 * cheek_f
-            if ny < 0:
-                y -= 0.014 * cheek_f * (-ny)
-
-        # Gentle, organic cotton-ball fluff undulations around the outer perimeter (NOT on center eyes!)
-        perim = max(0.0, 1.0 - max(0.0, -ny) * 0.65)
-        fluff = (
-            0.0055 * math.sin(phi * 7.0 + nz * 4.0)
-            + 0.0040 * math.cos(phi * 5.0 - nz * 6.0)
-        ) * perim
-        r_len = math.sqrt(x * x + y * y + z * z) + 1e-6
-        x += (x / r_len) * fluff
-        y += (y / r_len) * fluff
-        z += (z / r_len) * fluff
-
-        v.co = Vector((x, y, z))
-
-    for face in bm.faces:
-        us = [vert_uvs[loop.vert][0] for loop in face.loops]
-        crosses_seam = (max(us) - min(us)) > 0.5
-        for loop in face.loops:
-            u, vv = vert_uvs[loop.vert]
-            if crosses_seam and u < 0.5:
-                u += 1.0
-            loop[uv_layer].uv = (u, vv)
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-
-    obj.location = (0.0, 0.0, 0.105)
-    assign_mat(obj, mat)
-    obj.parent = parent
-    set_smooth(obj, True)
-    return obj
-
-
-def create_fluffy_ear(name, side_sign, mat, parent):
-    """Create Shiro's playful outward-flaring wavy cloud-paddle ear (matching the attached image)."""
-    mesh = bpy.data.meshes.new(name + "_Mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
-
-    bm = bmesh.new()
-    segs = 20
-    # Ear sweeps outward along side_sign * X with a cute wavy cloud-paddle profile!
-    # (x_dist, z_offset, r_y, r_z)
-    slices = [
-        (0.000, 0.000, 0.022, 0.024),
-        (0.032, 0.012, 0.026, 0.030),
-        (0.068, 0.004, 0.024, 0.026),  # slight adorable wavy pinch
-        (0.106, 0.016, 0.030, 0.038),  # wider rounded cloud tip!
-        (0.138, 0.012, 0.026, 0.034),
+    nose = [
+        (-13,21,0.55), (-12,21,2.4), (-9,21.4,2.9), (-4,21.6,2.9),
+        (-1,20.5,3.2), (1,20.5,3.2), (4,21.6,2.9), (9,21.4,2.9),
+        (12,21,2.4), (13,21,0.55)
     ]
-    rings = []
-    for xd, zd, ry, rz in slices:
-        ring = []
-        for i in range(segs):
-            ang = 2.0 * math.pi * i / segs
-            px = side_sign * xd
-            py = math.cos(ang) * ry
-            pz = zd + math.sin(ang) * rz
-            ring.append(bm.verts.new((px, py, pz)))
-        rings.append(ring)
-
-    for r_i in range(len(rings) - 1):
-        r0, r1 = rings[r_i], rings[r_i + 1]
-        for i in range(segs):
-            inext = (i + 1) % segs
-            if side_sign > 0:
-                bm.faces.new((r0[i], r0[inext], r1[inext], r1[i]))
-            else:
-                bm.faces.new((r0[inext], r0[i], r1[i], r1[inext]))
-
-    # Rounded ear tip dome cap
-    tip_pt = bm.verts.new((side_sign * 0.156, 0.0, 0.008))
-    root_pt = bm.verts.new((0.0, 0.0, 0.0))
-    for i in range(segs):
-        inext = (i + 1) % segs
-        if side_sign > 0:
-            bm.faces.new((rings[-1][i], rings[-1][inext], tip_pt))
-            bm.faces.new((rings[0][inext], rings[0][i], root_pt))
-        else:
-            bm.faces.new((rings[-1][inext], rings[-1][i], tip_pt))
-            bm.faces.new((rings[0][i], rings[0][inext], root_pt))
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-
-    # Attach at upper-outer sides of the cloud head, flaring playfully outward & slightly up!
-    obj.location = (side_sign * 0.148, 0.005, 0.172)
-    obj.rotation_euler = (0.0, side_sign * -0.22, side_sign * -0.10)
-    assign_mat(obj, mat)
-    obj.parent = parent
-    set_smooth(obj, True)
-    return obj
+    face.line('Nose', ink, nose, 1.1)
 
 
-def create_curved_fluffy_tail(name, mat, parent):
-    """Create Shiro's iconic fluffy upward-curled comma tail (matching the attached image)."""
-    mesh = bpy.data.meshes.new(name + "_Mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
+def cotton_candy(root, fur):
+    """The curled-up silhouette has no exposed ears, paws, collar or face."""
+    ball = joint('Shiro_CottonCandy', root, (0, 0, 67))
+    puff = add_sphere('Cotton_Puff', 67*UNIT, mat=fur, parent=ball, segments=88, rings=60)
+    for v in puff.data.vertices:
+        x, y, z = v.co.normalized()
+        # Smooth three-dimensional ripples continue around the back of the ball.
+        ripple = (0.012*math.sin(15*x + 9*y + 7*z) + 0.011*math.cos(12*z-11*x)
+                  + 0.010*math.sin(19*z+8*y) + 0.010*math.cos(23*x-6*y-5*z))
+        v.co *= 1+ripple
+    puff.data.update()
+    folds = Face(puff)
+    grey = make_mat('Shiro_CurlInk', '#89828A')
+    folds.line('Ink_Curl', grey, [
+        (-16,20,0.6), (-13,27,1.1), (-8,31,1.15), (-2,31,1.15), (4,27,1.15),
+        (6,21,1.15), (12,18,1.15), (16,12,1.15), (16,6,1.15), (14,0,1.15),
+        (13,-7,1.15), (10,-11,1.1), (4,-12,0.5)
+    ], 0.7)
+    for i,(x,z,dx,dz) in enumerate([(-49,-8,5,8), (-42,-18,6,10), (-32,-24,1,4),
+                                   (0,-24,7,-1), (42,-17,1,3), (34,-28,1,2)]):
+        folds.line('Ink_Tuft_%d' % i, grey, [(x,z,0.55), (x+dx/3-1,z+dz/2,1.35),
+                                              (x+dx,z+dz,0.5)], 0.7)
+    return ball
 
-    bm = bmesh.new()
-    segs = 18
-    # Tail extends back (+Y) and curls cheerfully up & slightly forward like a fluffy comma!
-    pts = [
-        (0.00, 0.000, 0.000),
-        (0.01, 0.048, 0.014),
-        (0.02, 0.088, 0.052),
-        (0.02, 0.096, 0.102),
-        (0.01, 0.068, 0.132),
-        (0.00, 0.042, 0.128),
-    ]
-    radii = [0.024, 0.032, 0.040, 0.042, 0.034, 0.022]
 
-    rings = []
-    n = len(pts)
-    for i, p in enumerate(pts):
-        pv = Vector(p)
-        if i == 0:
-            tan = (Vector(pts[1]) - pv).normalized()
-        elif i == n - 1:
-            tan = (pv - Vector(pts[i - 1])).normalized()
-        else:
-            tan = (Vector(pts[i + 1]) - Vector(pts[i - 1])).normalized()
-        ref = Vector((1, 0, 0))
-        side = tan.cross(ref).normalized()
-        up = side.cross(tan).normalized()
-        r = radii[i]
-        ring = []
-        for s in range(segs):
-            ang = 2.0 * math.pi * s / segs
-            ring.append(bm.verts.new(pv + (side * math.cos(ang) + up * math.sin(ang)) * r))
-        rings.append(ring)
+def animate_curl(body, ball):
+    """One 3.6-second action shared by the web player and the editable file."""
+    scene = bpy.context.scene
+    scene.render.fps = 30
+    scene.frame_start, scene.frame_end = 0, 108
 
-    for i in range(n - 1):
-        r0, r1 = rings[i], rings[i + 1]
-        for s in range(segs):
-            sn = (s + 1) % segs
-            bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+    def pose(obj, frame, scale, height, turn=0, roll=0):
+        obj.scale = scale
+        obj.location.z = height*UNIT
+        obj.rotation_euler = (0, roll, turn)
+        for prop in ('scale', 'location', 'rotation_euler'):
+            obj.keyframe_insert(data_path=prop, frame=frame)
 
-    tip = bm.verts.new(Vector(pts[-1]) + (Vector(pts[-1]) - Vector(pts[-2])).normalized() * 0.018)
-    root = bm.verts.new(Vector(pts[0]))
-    for s in range(segs):
-        sn = (s + 1) % segs
-        bm.faces.new((rings[-1][s], rings[-1][sn], tip))
-        bm.faces.new((rings[0][sn], rings[0][s], root))
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-
-    assign_mat(obj, mat)
-    obj.parent = parent
-    set_smooth(obj, True)
-    return obj
+    # Crouch, spring, tuck around the chest, then unfold into the original stance.
+    for f, size, z, turn in [
+        (0,1,0,0), (8,1,0,0), (12,0.87,0,0), (16,0.9,26,0.32),
+        (20,0.72,55,1.4), (24,0.28,78,2.8), (26,0.001,81,3.14),
+        (85,0.001,77,3.14), (89,0.43,73,2.4), (94,0.88,31,0.35),
+        (99,0.94,0,0), (105,1,0,0), (108,1,0,0)
+    ]:
+        pose(body, f, (size,)*3, z, turn)
+    for f, size, h, roll in [
+        (0,0.001,65,1.1), (15,0.001,78,1.1), (19,0.53,98,0.88),
+        (23,1.01,101,0.36), (29,1,67,0), (32,1,62,-0.06),
+        (37,1,76,0.03), (42,1,67,0.06), (54,1,67,-0.08),
+        (69,1,67,0.08), (78,1,67,-0.03), (82,1,62,0),
+        (87,1,96,0.33), (91,0.73,102,0.82), (95,0.001,73,1.1),
+        (108,0.001,65,1.1)
+    ]:
+        compression = h/67 if h == 62 else 1
+        width = size / math.sqrt(compression)
+        pose(ball, f, (width, width, size*compression), h, -0.18, roll)
+    for name in ('Leg_FL', 'Leg_FR', 'Leg_BL', 'Leg_BR'):
+        leg = bpy.data.objects[name]
+        for f, amount in [(0,0), (12,0), (22,1), (88,1), (98,0), (108,0)]:
+            leg.rotation_euler.y = amount * (-1.25 if name.startswith('Leg_F') else 1.25)
+            leg.keyframe_insert(data_path='rotation_euler', frame=f)
+    scene.frame_set(0)
 
 
 def build_shiro():
     clear_scene()
     clear_mat_cache()
-
-    head_tex_file = generate_shiro_head_texture()
-
-    mat_head = make_textured_mat("Shiro_AnimeHead", head_tex_file, roughness=0.80)
-    mat_fur = make_mat("Shiro_Fur", "#FCFCFB", roughness=0.80)
-    mat_collar = make_mat("Shiro_BlueCollar", "#2678D0", roughness=0.52)
-
-    root = make_empty("Shiro_Root", (0, 0, 0))
-
-    # --- COMPACT FLUFFY SITTING BODY (matches user's attached Shiro sitting pose!) ---
-    body_grp = make_empty("Shiro_Body", (0, 0, 0.0), parent=root)
-
-    # Plump pear-shaped sitting torso (resting cleanly on Z = 0)
-    torso = add_cylinder(
-        "Body_Torso",
-        radius=0.112,
-        radius_top=0.072,
-        depth=0.205,
-        location=(0, 0.015, 0.112),
-        mat=mat_fur,
-        parent=body_grp,
-    )
-    add_subsurf(torso, 1)
-    # Soft rounded sitting belly/rump cushion
-    add_sphere("Body_Rump", 0.118, location=(0, 0.032, 0.095), scale=(1.08, 1.05, 0.82), mat=mat_fur, parent=body_grp)
-
-    # Two cute stubby straight front legs & rounded paws planted in front
-    for side, lx in [("FL", -0.044), ("FR", 0.044)]:
-        add_cylinder(f"Leg_{side}", 0.026, 0.115, radius_top=0.030, location=(lx, -0.058, 0.062), mat=mat_fur, parent=body_grp)
-        add_sphere(f"Paw_{side}", 0.030, location=(lx, -0.072, 0.022), scale=(0.95, 1.22, 0.72), mat=mat_fur, parent=body_grp)
-
-    # Cute tucked bent hind haunches & side paws (signature sitting Shiro pose from reference!)
-    for side, hx in [("BL", -0.095), ("BR", 0.095)]:
-        add_sphere(f"Haunch_{side}", 0.064, location=(hx, 0.020, 0.062), scale=(0.82, 1.15, 0.94), mat=mat_fur, parent=body_grp)
-        add_sphere(f"Paw_{side}", 0.032, location=(hx * 1.05, -0.038, 0.024), scale=(0.92, 1.28, 0.74), mat=mat_fur, parent=body_grp)
-
-    # Classic bright royal-blue collar around Shiro's fluffy neck (matches attached image!)
-    collar = add_cylinder(
-        "Collar",
-        radius=0.074,
-        radius_top=0.070,
-        depth=0.034,
-        location=(0, -0.008, 0.214),
-        rotation=(0.14, 0, 0),
-        mat=mat_collar,
-        parent=body_grp,
-    )
-    add_subsurf(collar, 1)
-
-    # --- HUGE WIDE FLUFFY COTTON-CLOUD HEAD (with slight adorable head tilt like reference!) ---
-    head = make_empty("Shiro_Head", (0, -0.015, 0.218), parent=body_grp)
-    head.rotation_euler = (0.0, 0.0, 0.0)  # subtle tilt animated in ShiroController!
-    create_fluffy_cloud_head("Head_Sculpt", mat_head, head)
-    create_fluffy_ear("Shiro_Ear_L", -1.0, mat_fur, head)
-    create_fluffy_ear("Shiro_Ear_R", 1.0, mat_fur, head)
-
-    # --- ICONIC FLUFFY UPWARD-CURLED COMMA TAIL ---
-    tail = make_empty("Shiro_Tail", (0.02, 0.125, 0.055), parent=body_grp)
-    create_curved_fluffy_tail("Tail_Fluff", mat_fur, tail)
-
-    out_dir = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "public", "models"))
-    os.makedirs(out_dir, exist_ok=True)
-    export_glb(os.path.join(out_dir, "shiro.glb"))
+    fur = make_mat('Shiro_Fur', '#FFFEFA')
+    ink = make_mat('Shiro_Ink', '#100D15')
+    collar = make_mat('Shiro_Collar', '#486CA0')
+    root = joint('Shiro_Root', None)
+    body = joint('Shiro_Body', root)
+    # Across the picture plane: shoulders to the left, rump and tail to the right.
+    loft('Body_Torso', body, fur, [
+        (29, 22, 9, -6, 0), (30, 36, 15, -6, 0),
+        (34, 47, 21, -2, 0), (44, 53, 25, 0, 0), (57, 52, 25, 1, 0),
+        (68, 47, 22, 1, 0), (74, 31, 15, 0, 0), (75, 18, 9, 1, 0)
+    ], exponent=0.82, smooth=2)
+    loft('Collar', body, collar, [
+        (58, 13, 14, -29, -9), (60, 22, 22, -29, -9),
+        (68, 25, 23, -29, -7), (72, 21, 21, -29, -7)
+    ])
+    for label, x, y, radius in [
+        ('FL', -40, 10, 10), ('FR', -13, -14, 10),
+        ('BL', 15, 12, 8.5), ('BR', 42, -10, 9)
+    ]:
+        # Individual pointed feet, with the distant pair slightly inset.
+        leg = joint('Leg_' + label, body, (x, y, 44))
+        lift = 1 if x > 0 else -1
+        loft('Paw_' + label, leg, fur, [
+            (-44, 2, 2.2, lift, 0), (-43, 4, 4, lift, 0),
+            (-37, 6, 6.2, lift, 0), (-17, radius, radius, 0, 0),
+            (-4, radius+1, radius+2, 0, 0), (8, radius, radius, -lift*3, 0)
+        ], smooth=2)
+    tail = joint('Shiro_Tail', body, (42, 1, 61))
+    sweep('Tail_Fluff', tail, fur, [
+        (0, 0, 0, 3, 3), (8, 0, 3, 5.6, 6), (15, 0, 8, 8, 8),
+        (20, 1, 18, 8, 8), (19, 1, 26, 7.3, 7),
+        (16, 0, 33, 5.8, 6), (10, 0, 38, 3.7, 4), (6, 0, 39, 1.5, 1.6)
+    ], smooth=2)
+    build_head(body, fur, ink)
+    animate_curl(body, cotton_candy(root, fur))
+    export_character('shiro', export_animation_mode='ACTIVE_ACTIONS',
+                     export_nla_strips_merged_animation_name='CottonCandy')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     build_shiro()

@@ -100,12 +100,13 @@ export function App() {
   const [cutaway, setCutaway] = useState<CutawayMode>('full');
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('morning');
-  const [visualStyle, setVisualStyle] = useState<VisualStyle>('stylized');
+  const [visualStyle, setVisualStyle] = useState<VisualStyle>('toon');
   const [currentRoom, setCurrentRoom] = useState<RoomPreset>(ROOM_PRESETS[0]);
   const [nearbyInteractable, setNearbyInteractable] = useState<InteractableSpot | null>(null);
 
   const [emote, setEmote] = useState<ShinchanEmote>('none');
-  const [speechText, setSpeechText] = useState<string | null>('大家好！欢迎来野原家玩~ ✨');
+  const [emoteStartedAt, setEmoteStartedAt] = useState(0);
+  const [speechText, setSpeechText] = useState<string | null>(null);
   const [teleportTarget, setTeleportTarget] = useState<[number, number, number] | null>(null);
   const [walkTarget, setWalkTarget] = useState<[number, number, number] | null>(null);
   const [cameraPreset, setCameraPreset] = useState<{
@@ -120,13 +121,13 @@ export function App() {
     doorEngawaOpen: true,
     closetOpen: false,
     fridgeOpen: false,
-    shiroSpinUntil: 0,
+    shiroTrickStartedAt: null,
     carHonkUntil: 0,
   });
 
   const shinchanStateRef = useRef<ShinchanStateRef>({
-    position: new THREE.Vector3(-1.4, 0.035, 4.1),
-    rotationY: 0.2,
+    position: new THREE.Vector3(...ROOM_PRESETS[0].shinchanPos),
+    rotationY: -0.075,
     speed: 0,
   });
 
@@ -135,6 +136,7 @@ export function App() {
     down: false,
     left: false,
     right: false,
+    jump: false,
   });
 
   const speechTimerRef = useRef<number | null>(null);
@@ -146,9 +148,7 @@ export function App() {
     speechTimerRef.current = window.setTimeout(() => setSpeechText(null), durationMs);
   }, []);
 
-  // Auto-hide initial greeting after 3.5s
   useEffect(() => {
-    speechTimerRef.current = window.setTimeout(() => setSpeechText(null), 3500);
     return () => {
       if (speechTimerRef.current) window.clearTimeout(speechTimerRef.current);
       if (emoteTimerRef.current) window.clearTimeout(emoteTimerRef.current);
@@ -157,27 +157,33 @@ export function App() {
 
   const handleTriggerEmote = useCallback(
     (nextEmote: ShinchanEmote) => {
+      setEmoteStartedAt(performance.now());
       setEmote(nextEmote);
       if (emoteTimerRef.current) window.clearTimeout(emoteTimerRef.current);
 
       if (nextEmote === 'beam') {
-        showSpeech('动感光波~ Biu Biu Biu! ⚡', 3600);
+        showSpeech('动感光波！哔哔哔！', 2750);
       } else if (nextEmote === 'butt') {
-        showSpeech('大象~ 屁屁外星人来啦! 🍑', 3600);
+        showSpeech('屁屁外星人来啦！', 1600);
       } else if (nextEmote === 'chocobi') {
-        showSpeech('哇！是小新最爱的巧克比! ⭐', 3600);
+        showSpeech('哇，是巧克比！', 1450);
       } else if (nextEmote === 'callShiro') {
-        showSpeech('小白！表演棉花糖绝技! 🐶', 3600);
-        setInteractions((prev) => ({ ...prev, shiroSpinUntil: performance.now() + 3600 }));
+        showSpeech('小白，棉花糖！', 1550);
+        const startedAt = performance.now();
+        setInteractions((prev) => ({ ...prev, shiroTrickStartedAt: startedAt }));
       }
 
-      emoteTimerRef.current = window.setTimeout(() => setEmote('none'), 3600);
+      emoteTimerRef.current = window.setTimeout(() => setEmote('none'), nextEmote === 'chocobi' ? 5000 : 3600);
     },
     [showSpeech]
   );
 
   const handleInteract = useCallback(
     (id: InteractableId) => {
+      if (id === 'shiro') {
+        handleTriggerEmote('callShiro');
+        return;
+      }
       setInteractions((prev) => {
         switch (id) {
           case 'tv': {
@@ -205,10 +211,6 @@ export function App() {
             showSpeech(next ? '偷偷看看有没有布丁和冰激凌~ 🍮' : '关好冰箱省电费！', 2400);
             return { ...prev, fridgeOpen: next };
           }
-          case 'shiro': {
-            showSpeech('乖小白~ 变身棉花糖！☁️', 2600);
-            return { ...prev, shiroSpinUntil: performance.now() + 3000 };
-          }
           case 'car': {
             showSpeech('嘀嘀！爸爸还要还32年房贷和车贷~ 🚗', 2600);
             return { ...prev, carHonkUntil: performance.now() + 1400 };
@@ -216,7 +218,7 @@ export function App() {
         }
       });
     },
-    [showSpeech]
+    [showSpeech, handleTriggerEmote]
   );
 
   const handleContextInteract = useCallback(() => {
@@ -228,6 +230,7 @@ export function App() {
   const handleSelectRoom = useCallback(
     (room: RoomPreset) => {
       setCurrentRoom(room);
+      setCameraMode('follow');
       setCutaway(room.recommendedCutaway);
       setTeleportTarget(room.shinchanPos);
       setWalkTarget(null);
@@ -258,6 +261,9 @@ export function App() {
         URL.revokeObjectURL(houseUrl);
       }
       const nextUrl = URL.createObjectURL(file);
+      setWalkTarget(null);
+      setCameraMode('orbit');
+      setCameraPreset({ pos: [-6, 9, 18], target: [0, 2.2, 0], seq: Date.now() });
       setHouseUrl(nextUrl);
       setIsCustomModel(true);
       setTeleportTarget([0, 0.05, 4.5]);
@@ -266,6 +272,18 @@ export function App() {
     [houseUrl, isCustomModel, showSpeech]
   );
 
+  const changeCamera = useCallback((mode: CameraMode) => {
+    setCameraMode(mode);
+    const { x, y, z } = shinchanStateRef.current.position;
+    if (mode === 'orbit') {
+      setCameraPreset({ pos: [-6, 9, 18], target: [0, 2.2, 0], seq: Date.now() });
+    } else if (mode === 'follow') {
+      setCameraPreset({ pos: [x + 0.5, y + 1.3, z + 2.4], target: [x, y + 0.5, z], seq: Date.now() });
+    } else {
+      setCameraPreset(null);
+    }
+  }, []);
+
   const handleResetDefaultGlb = useCallback(() => {
     if (isCustomModel && houseUrl.startsWith('blob:')) {
       URL.revokeObjectURL(houseUrl);
@@ -273,20 +291,20 @@ export function App() {
     setHouseUrl(DEFAULT_HOUSE_URL);
     setIsCustomModel(false);
     setCutaway('full');
-    setTeleportTarget([-1.4, 0.035, 4.1]);
-    showSpeech('回到 Blender 野原家啦！🏠', 2200);
-  }, [houseUrl, isCustomModel, showSpeech]);
+    handleSelectRoom(ROOM_PRESETS[0]);
+    showSpeech('我回来了！', 2200);
+  }, [houseUrl, isCustomModel, showSpeech, handleSelectRoom]);
 
   return (
     <main className="app-shell">
       <div className="canvas-layer">
         <Canvas
-          shadows
-          dpr={[1, 1.5]}
-          camera={{ position: [-4.8, 9.0, 21.0], fov: 44, near: 0.1, far: 140 }}
+          shadows="percentage"
+          dpr={[1, 1.75]}
+          camera={{ position: ROOM_PRESETS[0].cameraPos, fov: 43, near: 0.035, far: 140 }}
           gl={{ antialias: true, toneMapping: THREE.NoToneMapping }}
         >
-          <SceneEnvironment timeOfDay={timeOfDay} />
+          <SceneEnvironment timeOfDay={timeOfDay} toon={visualStyle === 'toon'} />
 
           <Suspense fallback={null}>
             <NoharaHouseModel
@@ -303,6 +321,7 @@ export function App() {
             <ShinchanController
               visualStyle={visualStyle}
               emote={emote}
+              emoteStartedAt={emoteStartedAt}
               speechText={speechText}
               teleportTarget={teleportTarget}
               onTeleportComplete={() => setTeleportTarget(null)}
@@ -317,14 +336,14 @@ export function App() {
             {!isCustomModel && (
               <ShiroController
                 visualStyle={visualStyle}
-                spinUntil={interactions.shiroSpinUntil}
+                trickStartedAt={interactions.shiroTrickStartedAt}
                 shinchanStateRef={shinchanStateRef}
                 onPetShiro={() => handleInteract('shiro')}
               />
             )}
           </Suspense>
 
-          {!isCustomModel && (
+          {!isCustomModel && visualStyle === 'stylized' && (
             <Suspense fallback={null}>
               <WetGroundReflector timeOfDay={timeOfDay} />
             </Suspense>
@@ -344,16 +363,23 @@ export function App() {
             onNearbyChange={setNearbyInteractable}
           />
 
-          <PostFX timeOfDay={timeOfDay} />
+          {visualStyle === 'stylized' && <PostFX timeOfDay={timeOfDay} />}
         </Canvas>
       </div>
 
       <HUD
         currentRoom={currentRoom}
         cutaway={cutaway}
-        onChangeCutaway={setCutaway}
+        onChangeCutaway={mode => {
+          setCutaway(mode);
+          if (mode === 'full') changeCamera('orbit');
+          else {
+            setCameraMode('orbit');
+            setCameraPreset({ pos: [0, 14, 5], target: [0, mode === 'floor1' ? 0.25 : 2.86, -1.5], seq: Date.now() });
+          }
+        }}
         cameraMode={cameraMode}
-        onChangeCameraMode={setCameraMode}
+        onChangeCameraMode={changeCamera}
         timeOfDay={timeOfDay}
         onChangeTimeOfDay={setTimeOfDay}
         visualStyle={visualStyle}

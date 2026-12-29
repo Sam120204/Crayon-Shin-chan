@@ -29,7 +29,7 @@ export interface WorldInteractions {
   doorEngawaOpen: boolean;
   closetOpen: boolean;
   fridgeOpen: boolean;
-  shiroSpinUntil: number;
+  shiroTrickStartedAt: number | null;
   carHonkUntil: number;
 }
 
@@ -56,11 +56,11 @@ export const ROOM_PRESETS: RoomPreset[] = [
   {
     id: 'yard',
     label: 'Front Yard',
-    zhLabel: '院子与小白',
+    zhLabel: '前院',
     floor: 1,
-    shinchanPos: [-1.4, 0.03, 4.1],
-    cameraPos: [-4.8, 9.0, 21.0],
-    cameraTarget: [0.0, 2.8, 0.2],
+    shinchanPos: [-2.62, 0.035, 3.4],
+    cameraPos: [-2.42, 0.84, 5.68],
+    cameraTarget: [-2.95, 0.55, 3.4],
     recommendedCutaway: 'full',
   },
   {
@@ -116,7 +116,7 @@ export const ROOM_PRESETS: RoomPreset[] = [
   {
     id: 'study',
     label: "Hiroshi's Study",
-    zhLabel: '二楼 · 广志书房',
+    zhLabel: '广志书房',
     floor: 2,
     shinchanPos: [-1.8, 2.86, -1.5],
     cameraPos: [-1.8, 11.0, 4.4],
@@ -126,7 +126,7 @@ export const ROOM_PRESETS: RoomPreset[] = [
   {
     id: 'balcony',
     label: '2F Balcony',
-    zhLabel: '二楼阳台',
+    zhLabel: '阳台',
     floor: 2,
     shinchanPos: [0.6, 2.86, 0.65],
     cameraPos: [0.8, 8.8, 7.6],
@@ -135,18 +135,20 @@ export const ROOM_PRESETS: RoomPreset[] = [
   },
 ];
 
+export const SHIRO_POS: [number, number, number] = [-3.21, 0.035, 3.4];
+
 export const INTERACTABLES: InteractableSpot[] = [
   {
     id: 'tv',
     label: 'Action Kamen TV',
-    zhLabel: '开关电视（动感超人）',
+    zhLabel: '开关电视',
     position: [-4.6, 0.25, -0.15],
     radius: 2.1,
   },
   {
     id: 'doorEngawa',
     label: 'Engawa Glass Doors',
-    zhLabel: '推拉客厅落地窗',
+    zhLabel: '拉玻璃门',
     position: [-2.85, 0.25, 1.5],
     radius: 2.1,
   },
@@ -160,28 +162,28 @@ export const INTERACTABLES: InteractableSpot[] = [
   {
     id: 'closet',
     label: 'Stuffed Closet',
-    zhLabel: '拉开壁橱（小心棉被！）',
+    zhLabel: '推拉壁橱',
     position: [-4.45, 0.25, -3.65],
     radius: 1.9,
   },
   {
     id: 'fridge',
     label: 'Kitchen Fridge',
-    zhLabel: '打开冰箱找零食',
+    zhLabel: '开关冰箱',
     position: [1.55, 0.25, -3.55],
     radius: 1.75,
   },
   {
     id: 'shiro',
     label: 'Shiro (Cotton Candy!)',
-    zhLabel: '摸摸小白 · 变棉花糖',
-    position: [-3.35, 0.03, 4.25],
+    zhLabel: '变棉花糖',
+    position: SHIRO_POS,
     radius: 2.2,
   },
   {
     id: 'car',
     label: "Hiroshi's Car",
-    zhLabel: '按喇叭 · 广志的车',
+    zhLabel: '按喇叭',
     position: [4.65, 0.06, 3.25],
     radius: 2.5,
   },

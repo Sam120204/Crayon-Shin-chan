@@ -1,548 +1,327 @@
-"""Sculpt a high-detail 3D Crayon Shin-chan in Blender 4.0 faithfully modeled after the Tripo3D H3.1 reference.
-
-Key fidelity details matched across Front, 3/4, Side Profile, Back, and Clay views:
-- Chibi ~2.15-head proportion (head ~45% of total height, compact boxy red tee, wide mustard-yellow shorts)
-- Smooth rounded cranium with iconic forward-projecting lower cheek bulge visible in 3/4 & side profile
-- Seamless 1024x512 painted head texture (baked into GLB) with:
-  * Crisp charcoal-black buzz-cut hair cap, pointed sideburn triangles, clean ear arch & rounded nape
-  * Iconic large round black eyes with big bright white circular centers & thin arched upper eyelid creases
-  * Centered low-set small dark maroon-brown "o" mouth & subtle warm peach skin AO/grain
-- Physically sculpted 3D thick arched black caterpillar eyebrows embossed cleanly on the forehead
-- Sculpted ears with recessed inner concha
-- Boxy bright-red A-line short-sleeve T-shirt with soft rounded tummy & crisp overhanging hem
-- Loose mustard-yellow shorts with wide open cylindrical leg holes
-- Short bare A-pose arms with cute stylized mitten-hands (separated inner thumb)
-- Bare calves, cuffed off-white ankle socks, and bulbous warm ochre-caramel slip-on shoes
-"""
+"""Shin-chan. Section heights are measured up from the soles in the standing pose."""
 import math
-import os
 import sys
-
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, SCRIPT_DIR)
+from pathlib import Path
 
 import bpy
 import bmesh
 import numpy as np
-from mathutils import Vector
 
-from utils import (
-    clear_scene,
-    clear_mat_cache,
-    make_mat,
-    make_textured_mat,
-    make_empty,
-    assign_mat,
-    set_smooth,
-    add_sphere,
-    add_cylinder,
-    add_subsurf,
-    export_glb,
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from character_shapes import (
+    Face, SIDES, export_character, joint, loft, mesh, join_rings, power, sweep,
 )
+from utils import clear_mat_cache, clear_scene, make_mat, make_textured_mat
 
-TEX_DIR = os.path.join(SCRIPT_DIR, "textures")
-os.makedirs(TEX_DIR, exist_ok=True)
-
-
-def generate_tripo_head_texture():
-    """Generate a razor-sharp 1024x512 equirectangular head texture (skin, hair, eyes, eyelids, mouth)."""
-    W, H = 1024, 512
-    u = (np.arange(W, dtype=np.float32) + 0.5) / W
-    # Blender bpy.data.images pixels are bottom-to-top (v=0 at row 0, v=1 at row H-1)
-    v = (np.arange(H, dtype=np.float32) + 0.5) / H
-    U, V = np.meshgrid(u, v)
-
-    # Exact spherical angles matching head UV projection:
-    # phi = 0 is Front (-Y), +/-pi/2 are Right/Left sides, +/-pi is Back (+Y)
-    # theta = 0 is equator, +pi/2 is top crown, -pi/2 is bottom chin
-    phi = (U - 0.5) * (2.0 * math.pi)
-    theta = (V - 0.5) * math.pi
-    abs_phi = np.abs(phi)
-
-    # 1) Base warm peach-tan skin (#F1BA96) with subtle painterly Tripo micro-grain + soft AO
-    rng = np.random.default_rng(42)
-    grain = rng.normal(0.0, 2.2, (H, W, 1)).astype(np.float32)
-    img = np.zeros((H, W, 3), dtype=np.float32)
-    img[:, :, 0] = 242.0
-    img[:, :, 1] = 186.0
-    img[:, :, 2] = 152.0
-
-    # Gentle warm ambient occlusion under chin & jaw
-    chin_ao = np.clip((-theta - 0.55) / 0.65, 0.0, 1.0)
-    img -= chin_ao[:, :, None] * np.array([22.0, 24.0, 22.0], dtype=np.float32)
-
-    # Very subtle warm cheek glow on front-lower cheeks
-    for sgn in (-1.0, 1.0):
-        d_cheek = np.sqrt(((phi - sgn * 0.58) / 0.32) ** 2 + ((theta + 0.24) / 0.24) ** 2)
-        blush = np.exp(-(d_cheek ** 2)) * 0.14
-        img[:, :, 0] += blush * 16.0
-        img[:, :, 1] -= blush * 12.0
-        img[:, :, 2] -= blush * 6.0
-
-    # 2) Crisp Matte Charcoal-Black Buzz-Cut Hair Cap (front arch, sideburn triangles, ear cutout, rounded nape)
-    front_t = np.clip(abs_phi / 0.92, 0.0, 1.0)
-    front_curve = 0.61 - 0.24 * (front_t ** 2.2)
-
-    # Sideburn dip in front of ear (peaking down around abs_phi = 1.08 rad)
-    sideburn_dip = 0.36 * np.exp(-((abs_phi - 1.08) / 0.13) ** 2)
-
-    # Clean arch up & over the ear (around abs_phi = 1.48 rad)
-    ear_arch = 0.22 * np.exp(-((abs_phi - 1.48) / 0.22) ** 2)
-
-    # Back skull sweeps cleanly down behind ears to rounded nape (abs_phi > 1.62 rad -> theta = -0.45)
-    back_blend = 1.0 / (1.0 + np.exp(-(abs_phi - 1.72) * 8.5))
-    nape_curve = -0.46 + 0.06 * np.cos((abs_phi - math.pi) * 2.0)
-
-    side_line = front_curve - sideburn_dip + ear_arch
-    theta_hair = side_line * (1.0 - back_blend) + nape_curve * back_blend
-
-    hair_mask = np.clip((theta - theta_hair) * 55.0 + 0.5, 0.0, 1.0)
-    hair_col = np.array([34.0, 33.0, 37.0], dtype=np.float32)
-    img = img * (1.0 - hair_mask[:, :, None]) + hair_col * hair_mask[:, :, None]
-
-    # 3) Iconic Tripo3D Large Round Black Eyes with Crisp White Circular Centers + Thin Eyelid Arcs
-    eye_phi = 0.265
-    eye_theta = 0.065
-    for sgn in (-1.0, 1.0):
-        ep = phi - sgn * eye_phi
-        et = theta - eye_theta
-
-        # Thin curved upper eyelid crease arc floating right above each eye
-        lid_r = np.sqrt((ep / 0.175) ** 2 + ((et - 0.015) / 0.195) ** 2)
-        lid_ring = np.clip(1.0 - np.abs(lid_r - 1.0) * 18.0, 0.0, 1.0)
-        lid_arc_mask = np.clip((et - 0.065) * 32.0, 0.0, 1.0) * np.clip((0.17 - np.abs(ep)) * 30.0, 0.0, 1.0)
-        lid_alpha = lid_ring * lid_arc_mask * 0.88
-        img = img * (1.0 - lid_alpha[:, :, None]) + np.array([36.0, 30.0, 28.0], dtype=np.float32) * lid_alpha[:, :, None]
-
-        # Large glossy-matte black eye disc (slightly vertical oval, just like step_6!)
-        d_eye = np.sqrt((ep / 0.148) ** 2 + (et / 0.168) ** 2)
-        eye_black = np.clip((1.0 - d_eye) * 36.0 + 0.5, 0.0, 1.0)
-        img = img * (1.0 - eye_black[:, :, None]) + np.array([26.0, 26.0, 30.0], dtype=np.float32) * eye_black[:, :, None]
-
-        # Large crisp white circular center (iconic Crayon Shin-chan style from step_6!)
-        d_white = np.sqrt(((ep + sgn * 0.008) / 0.068) ** 2 + ((et - 0.004) / 0.078) ** 2)
-        eye_white = np.clip((1.0 - d_white) * 32.0 + 0.5, 0.0, 1.0)
-        img = img * (1.0 - eye_white[:, :, None]) + np.array([250.0, 250.0, 252.0], dtype=np.float32) * eye_white[:, :, None]
-
-    # 4) Small Centered Low-Set Dark Maroon-Brown "o" Mouth (step_6 & step_8)
-    m_phi = phi
-    m_theta = theta + 0.395
-    d_mouth = np.sqrt((m_phi / 0.064) ** 2 + (m_theta / 0.056) ** 2)
-    mouth_mask = np.clip((1.0 - d_mouth) * 28.0 + 0.5, 0.0, 1.0)
-    mouth_rim = np.clip((1.0 - np.abs(d_mouth - 0.92) * 8.0), 0.0, 1.0) * 0.35
-    mouth_col = np.array([112.0, 44.0, 38.0], dtype=np.float32)
-    lip_col = np.array([175.0, 92.0, 78.0], dtype=np.float32)
-    img = img * (1.0 - mouth_rim[:, :, None]) + lip_col * mouth_rim[:, :, None]
-    img = img * (1.0 - mouth_mask[:, :, None]) + mouth_col * mouth_mask[:, :, None]
-
-    # Save directly as sRGB PNG using Blender's built-in image API
-    rgb = np.clip(img + grain, 0.0, 255.0) / 255.0
-    rgba = np.ones((H, W, 4), dtype=np.float32)
-    rgba[:, :, :3] = rgb
-
-    out_path = os.path.join(TEX_DIR, "shinchan_head_tripo.png")
-    bimg = bpy.data.images.new("ShinHeadGen", width=W, height=H, alpha=False)
-    bimg.pixels.foreach_set(rgba.ravel())
-    bimg.filepath_raw = out_path
-    bimg.file_format = "PNG"
-    bimg.save()
-    bpy.data.images.remove(bimg)
-    return "shinchan_head_tripo.png"
+SKIN = '#F3B697'
+INK = '#100D14'
 
 
-def create_curved_tube(name, points, radii, segments=16, mat=None, parent=None):
-    """Build a smooth capped 3D curved tube along a list of 3D points (for sculpted eyebrows)."""
-    mesh = bpy.data.meshes.new(name + "_Mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
-
-    bm = bmesh.new()
-    rings = []
-    n = len(points)
-    for i, p in enumerate(points):
-        p_vec = Vector(p)
-        if i == 0:
-            tangent = (Vector(points[1]) - p_vec).normalized()
-        elif i == n - 1:
-            tangent = (p_vec - Vector(points[i - 1])).normalized()
-        else:
-            tangent = (Vector(points[i + 1]) - Vector(points[i - 1])).normalized()
-
-        up = Vector((0, 0, 1))
-        if abs(tangent.dot(up)) > 0.92:
-            up = Vector((1, 0, 0))
-        side = tangent.cross(up).normalized()
-        normal = side.cross(tangent).normalized()
-
-        r = radii[i] if isinstance(radii, (list, tuple)) else radii
-        ring = []
-        for s in range(segments):
-            ang = (2.0 * math.pi * s) / segments
-            offset = (side * math.cos(ang) + normal * math.sin(ang)) * r
-            ring.append(bm.verts.new(p_vec + offset))
-        rings.append(ring)
-
-    for i in range(n - 1):
-        r0, r1 = rings[i], rings[i + 1]
-        for s in range(segments):
-            sn = (s + 1) % segments
-            bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
-
-    r_start = radii[0] if isinstance(radii, (list, tuple)) else radii
-    r_end = radii[-1] if isinstance(radii, (list, tuple)) else radii
-    t_start = (Vector(points[1]) - Vector(points[0])).normalized()
-    t_end = (Vector(points[-1]) - Vector(points[-2])).normalized()
-    start_tip = bm.verts.new(Vector(points[0]) - t_start * r_start * 0.72)
-    end_tip = bm.verts.new(Vector(points[-1]) + t_end * r_end * 0.72)
-    for s in range(segments):
-        sn = (s + 1) % segments
-        bm.faces.new((rings[0][sn], rings[0][s], start_tip))
-        bm.faces.new((rings[-1][s], rings[-1][sn], end_tip))
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-
-    if mat:
-        assign_mat(obj, mat)
-    if parent:
-        obj.parent = parent
-    set_smooth(obj, True)
-    return obj
+def scalp_material():
+    """The UV seam runs down the nape. The hairline is indexed by azimuth and height."""
+    width, height = 1024, 512
+    angle = np.abs(np.linspace(-180, 180, width, dtype=np.float32))
+    z = np.linspace(150, 296, height, dtype=np.float32)[:, None]
+    line = np.interp(angle, [0, 16, 34, 48, 54, 58, 60, 62, 65, 72, 83, 94, 123, 150, 180],
+                     [285, 284, 280, 274, 269, 259, 242, 205, 218, 213, 196, 168, 169, 168, 168])
+    mask = np.clip((z-line+0.4)/0.8, 0, 1)
+    rgba = np.ones((height, width, 4), dtype=np.float32)
+    rgba[:, :, :3] = (np.array([243, 182, 151]) + mask[:, :, None] *
+                      np.array([-229, -170, -134])) / 255
+    texture = bpy.data.images.new('Scalp', width=width, height=height, alpha=False)
+    texture.pixels.foreach_set(rgba.ravel())
+    texture.filepath_raw = str(HERE / 'textures' / 'shinchan_head_tripo.png')
+    texture.file_format = 'PNG'
+    texture.save()
+    bpy.data.images.remove(texture)
+    return make_textured_mat('Shin_Head', 'shinchan_head_tripo.png')
 
 
-def _deform_tripo_head_point(nx, ny, nz):
-    """Exact analytical Tripo3D Shin-chan head sculpt matching Front, 3/4, Side Profile & Back views."""
-    # Broad smooth chibi skull (height ~0.43m, width ~0.42m)
-    x = nx * 0.194
-    y = ny * 0.198
-    z = nz * 0.214
-
-    # Slight soft top dome flattening
-    if nz > 0.35:
-        tf = (nz - 0.35) / 0.65
-        z -= 0.012 * (tf ** 1.8)
-
-    # Iconic forward-projecting lower cheek bulge (clearly visible in Tripo3D 3/4 & side profile!)
-    cheek_z = math.exp(-((nz + 0.26) / 0.34) ** 2)
-    if ny < 0.15:
-        front_f = max(0.0, (-ny + 0.15) / 1.15)
-        y -= 0.072 * cheek_z * (front_f ** 1.15)
-
-    # Soft full cheeks widening slightly in front view (NOT pinched!)
-    x *= 1.0 + 0.14 * cheek_z
-
-    # Gentle round chin tuck into the neck at bottom
-    if nz < -0.68:
-        cf = (-nz - 0.68) / 0.32
-        z += 0.024 * (cf ** 1.6)
-        x *= 1.0 - 0.16 * cf
-        y *= 1.0 - 0.10 * cf
-
-    return Vector((x, y, z))
-
-
-def create_tripo_sculpted_head(name, mat, parent):
-    """Create the smooth sculpted Tripo3D head with seam-free spherical UV mapping."""
-    mesh = bpy.data.meshes.new(name + "_Mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
-
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=44, radius=1.0)
-    uv_layer = bm.loops.layers.uv.verify()
-
-    # Store original unit sphere directions for exact UV projection before deforming
-    vert_uvs = {}
-    for v in bm.verts:
-        nx, ny, nz = v.co.x, v.co.y, v.co.z
-        phi = math.atan2(nx, -ny)
-        theta = math.asin(max(-1.0, min(1.0, nz)))
-        u = 0.5 + phi / (2.0 * math.pi)
-        vv = 0.5 + theta / math.pi
-        vert_uvs[v] = (u, vv)
-        v.co = _deform_tripo_head_point(nx, ny, nz)
-
-    # Assign seam-free UVs (fix back wrap-around seam where u crosses 0/1)
-    for face in bm.faces:
-        us = [vert_uvs[loop.vert][0] for loop in face.loops]
-        crosses_seam = (max(us) - min(us)) > 0.5
-        for loop in face.loops:
-            u, vv = vert_uvs[loop.vert]
-            if crosses_seam and u < 0.5:
-                u += 1.0
-            loop[uv_layer].uv = (u, vv)
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-
-    obj.location = (0.0, 0.0, 0.215)
-    assign_mat(obj, mat)
-    obj.parent = parent
-    set_smooth(obj, True)
-    return obj
-
-
-def create_sculpted_ear(name, side_sign, mat, parent):
-    """Create a rounded chibi ear with subtle sculpted inner concha depression (matches clay view step_18)."""
-    mesh = bpy.data.meshes.new(name + "_Mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
-
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=16, radius=1.0)
-    for v in bm.verts:
-        nx, ny, nz = v.co.x, v.co.y, v.co.z
-        x = nx * 0.036
-        y = ny * 0.046
-        z = nz * 0.062
-        # Subtle inner concha scoop facing slightly forward-outward
-        if ny < -0.15 and abs(nz) < 0.65:
-            scoop = max(0.0, (-ny - 0.15) / 0.85) * (1.0 - (nz / 0.65) ** 2)
-            y += 0.015 * scoop
-        v.co = Vector((x, y, z))
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
-
-    obj.location = (side_sign * 0.208, 0.018, 0.180)
-    obj.rotation_euler = (0.0, side_sign * 0.14, side_sign * -0.15)
-    assign_mat(obj, mat)
-    obj.parent = parent
-    set_smooth(obj, True)
-    return obj
-
-
-def create_boxy_red_shirt(name, mat, parent):
-    """Sculpt Tripo3D's smooth boxy A-line red T-shirt with cute belly curve and overhanging straight hem."""
-    mesh = bpy.data.meshes.new(name + "_Mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
-
-    bm = bmesh.new()
-    segs = 36
-    # Profile slices from bottom hem (z=0.0) to collar (z=0.255): (z, rx, ry, y_shift)
-    slices = [
-        (0.000, 0.156, 0.132, -0.008),  # straight overhanging hem
-        (0.018, 0.158, 0.136, -0.010),
-        (0.075, 0.154, 0.142, -0.016),  # soft cute baby tummy curve in profile!
-        (0.145, 0.144, 0.132, -0.010),
-        (0.205, 0.132, 0.118, -0.004),
-        (0.242, 0.112, 0.102, 0.000),   # rounded shoulder top
-        (0.258, 0.074, 0.070, 0.000),   # crew collar opening
+def build_head(torso, skin, ink):
+    pivot = joint('Head', torso, (0, 0, 93))
+    head = joint('Face_Origin', pivot, (0, 0, -183))
+    # Independent front/back depths leave a round skull behind the protruding cheek.
+    # The lower edge rises towards the ear instead of forming a central pointed chin.
+    sections = [
+        # z, half-width, front, back, vertical rise at rear
+        (159,  8,  45, -36,  0),
+        (160, 35,  67,  -4,  2),
+        (163, 55,  81,  28,  4),
+        (170, 69,  86,  50,  4),
+        (181, 76,  92,  64,  3),
+        (193, 79,  94,  72,  1),
+        (205, 78,  91,  76,  0),
+        (213, 76,  85,  77,  0),
+        (216, 75,  77,  77,  0),
+        (219, 74,  75,  77,  0),
+        (228, 73,  74,  76,  0),
+        (239, 72,  72,  73,  0),
+        (252, 69,  68,  67,  0),
+        (268, 61,  58,  57,  0),
+        (281, 47,  44,  44,  0),
+        (290, 28,  26,  26,  0),
+        (294,  8,   8,   8,  0),
     ]
-
-    rings = []
-    for z, rx, ry, ysh in slices:
+    rows, uv = [], []
+    count = 80
+    for z, width, front, back, rise in sections:
         ring = []
-        for i in range(segs):
-            ang = 2.0 * math.pi * i / segs
-            # Slightly boxy rounded-rectangle cross-section
-            ca, sa = math.cos(ang), math.sin(ang)
-            px = math.copysign(abs(ca) ** 0.88, ca) * rx
-            py = math.copysign(abs(sa) ** 0.90, sa) * ry + ysh
-            ring.append(bm.verts.new((px, py, z)))
-        rings.append(ring)
+        for i in range(count):
+            a = math.tau * (i / count - 0.5)
+            c = math.cos(a)
+            x = width * math.sin(a)
+            y = (back-front)/2 - (back+front)/2 * c
+            height = z + rise * (1-c) * 0.5
+            ring.append((x, y, height))
+            uv.append((i/count, (height-150)/146))
+        rows.append(ring)
+    skull = mesh('Head_Skin', head, scalp_material(), *join_rings(rows), smooth=1)
+    layer = skull.data.uv_layers.new(name='Scalp')
+    for poly in skull.data.polygons:
+        wrap = max(uv[i][0] for i in poly.vertices) - min(uv[i][0] for i in poly.vertices) > 0.5
+        for loop in poly.loop_indices:
+            u,v = uv[skull.data.loops[loop].vertex_index]
+            layer.data[loop].uv = (u + int(wrap and u < 0.5), v)
 
-    for r_i in range(len(rings) - 1):
-        r0, r1 = rings[r_i], rings[r_i + 1]
-        for i in range(segs):
-            inext = (i + 1) % segs
-            bm.faces.new((r0[i], r0[inext], r1[inext], r1[i]))
+    face = Face(skull)
+    white = make_mat('Shin_Highlight', '#FFFDF9')
+    for side, sign in SIDES:
+        loft('Ear_' + side, head, skin, [
+            (184, 3, 3, sign*77, -28), (187, 8, 6, sign*79, -26),
+            (193, 11, 10, sign*79, -19), (201, 12, 12, sign*78, -14),
+            (211, 11, 9, sign*76, -17), (221, 7, 7, sign*74, -22),
+            (224, 3, 3, sign*72, -24),
+        ], smooth=2)
+        sweep('Ink_EarFold_' + side, head, ink, [
+            (sign*84,-19,215,.35,.35), (sign*88,-13,208,1,1),
+            (sign*90,-11,200,1,1), (sign*90,-17,196,1,1), (sign*89,-23,192,.55,.55)
+        ], ref=(1,0,0))
+        x = sign*23.5
+        face.oval('Eye_' + side, ink, x, 231.5, 14.6, 14.3)
+        face.oval('Eye_Light_' + side, white, x-0.5, 231.7, 5.5, 5.1, 1.4)
 
-    # Cap bottom hem cleanly so overhang looks solid from below
-    bot_center = bm.verts.new((0.0, -0.008, 0.012))
-    top_center = bm.verts.new((0.0, 0.0, 0.254))
-    for i in range(segs):
-        inext = (i + 1) % segs
-        bm.faces.new((rings[0][inext], rings[0][i], bot_center))
-        bm.faces.new((rings[-1][i], rings[-1][inext], top_center))
+        face.line('Eye_Rest_' + side, ink, [
+            (x+15*u, 231-1.5*u*u, .5+.58*(1-u*u)) for u in (i/8 for i in range(-8,9))
+        ]).scale = (0.001,)*3
+        lid, brow = [], []
+        for i in range(25):
+            t = i/24
+            lid.append((sign*(5+40*t), 244-3*t+16*math.sin(math.pi*t)**0.8,
+                        0.42+0.58*math.sin(math.pi*t)**0.45))
+            # Two blunt, high peaks and rounded tips, following the forehead curvature.
+            peak = 1 - math.sqrt((2*t-1)**2 + 0.026)
+            brow.append((sign*(12+31*t), 269+14.5*peak-4*t, 5.1+1.3*math.sin(math.pi*t)))
+        face.line('Eye_Lid_' + side, ink, lid)
+        for index, direction in [(0, -1), (-1, 1)]:
+            x, z, r = brow[index]
+            cap = [(x+sign*direction*d, z-d*0.85, radius) for d,radius in [(2,4.1),(3.3,2.5),(3.8,0.8)]]
+            brow = list(reversed(cap))+brow if index == 0 else brow+cap
+        face.line('Eyebrow_' + side, ink, brow, 1.5)
 
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(mesh)
+    # The resting arc opens into the large oval seen in the standing reference.
+    def arc(u, v):
+        return -1 + u*8.3, 172.0 + 1.8*(1-u*u) + v*1.12
+    face.oval('Mouth_Rim', ink, -1, 178, 13.2, 14.0, 0.9, arc)
+    face.oval('Mouth_Inside', make_mat('Shin_Mouth', '#873D49'), -1, 178, 11.1, 11.8, 1.7,
+              lambda u, v: (-1+u*6, 173+v*0.01))
+
+
+def edge_band(name, parent, ink, section, exponent, warp):
+    """Trace the fabric edge with a narrow rolled seam, including at grazing angles."""
+    z,w,d,x,y = section
+    rows = []
+    samples = 80
+    for j in range(8):
+        t = math.tau*j/8
+        row = []
+        for i in range(samples):
+            a = math.tau*i/samples
+            px = x + (w+math.cos(t))*power(math.sin(a), exponent)
+            py = y - (d+math.cos(t))*power(math.cos(a), exponent)
+            row.append(warp(px, py, z+math.sin(t), a))
+        rows.append(row)
+    verts, faces = join_rings(rows)
+    faces = faces[1:-1]
+    last = len(verts) - samples
+    for i in range(samples):
+        j = (i+1)%samples
+        faces.append((last+i, last+j, j, i))
+    mesh('Ink_' + name, parent, ink, verts, faces)
+
+
+def build_shorts(pelvis, yellow, ink):
+    # Broad, almost straight hems folded around a shallow V at the inner seam.
+    def cuff(x, y, z, angle):
+        fold = max(0, 1-abs(x)/7.8) * max(0, 1-(z+27)/24)
+        return x, y*(1-0.22*fold), z+12*fold+0.6*math.cos(6*angle)
+
+    shorts = loft('Shorts', pelvis, yellow, [
+        (-27, 61, 39, 0, 0), (-27, 65, 43, 0, 0), (-24, 65, 43, 0, 0),
+        (4, 62, 42, 0, 0), (21, 59, 40, 0, 0), (25, 55, 38, 0, 0)
+    ], exponent=0.75, steps=96, warp=cuff)
+    # Bridge front to back across the V instead of spanning both cuffs with one cap.
+    bm = bmesh.new()
+    bm.from_mesh(shorts.data)
+    bm.verts.ensure_lookup_table()
+    bottom = min((f for f in bm.faces if len(f.verts) == 96), key=lambda f: f.calc_center_median().z)
+    bm.faces.remove(bottom)
+    for i in range(-24, 24):
+        quad = [bm.verts[j % 96] for j in (i, i+1, 47-i, 48-i)]
+        bm.faces.new(list(dict.fromkeys(quad)))
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    bm.to_mesh(shorts.data)
     bm.free()
+    sweep('Ink_BackCrease', pelvis, ink, [
+        (1,34,-23,1,1), (1,42,-14,1,1), (4,44,-12,1,1), (14,43,-9,.5,.5)])
+    sweep('Ink_Crease', pelvis, ink, [(-10,-42, -8,0.5,0.6), (-5,-43,-10,1.0,1),
+                                    (0,-41,-12,1.1,1), (0,-37,-18,1.1,1), (0,-32,-23,1,1)])
 
-    assign_mat(obj, mat)
-    obj.parent = parent
-    set_smooth(obj, True)
-    return obj
+def build_clothes(pelvis, torso, skin, ink):
+    red = make_mat('Shin_RedShirt', '#D83136')
+    yellow = make_mat('Shin_Shorts', '#FFF47A')
+
+    def hem(x, y, z, angle):
+        wave = math.sin(5*angle+0.3)*1.25 + math.sin(11*angle+0.4)*0.65
+        return x, y, z + wave * 1.55 * max(0, 1-z/28)
+
+    loft('Shirt', torso, red, [
+        (-2, 60, 43, 0, -3), (-1, 64, 48, 0, -3), (3, 64, 48, 0, -3),
+        (25, 60, 45, 0, -4), (66, 58, 41, 0, -1), (85, 54, 38, 0, 0),
+        (93, 44, 32, 0, 0), (94, 25, 25, 0, 0)
+    ], exponent=0.72, steps=56, warp=hem)
+    edge_band('Hem', torso, ink, (-1, 63.5, 47, 0, -3), 0.72, hem)
+    loft('Neck', torso, skin, [(70,26,24,0,0), (105,26,24,0,0)])
+
+    build_shorts(pelvis, yellow, ink)
+    for side, s in SIDES:
+        arm = joint('Arm_' + side, torso, (s*49, 0, 80))
+        # Straight local -Z bones let the runtime aim each segment independently.
+        arm.rotation_euler.y = -s*.34
+        loft('Sleeve_' + side, arm, red, [
+            (-42, 10, 13, 0, 0), (-39, 17, 19, 0, 0),
+            (-30, 18, 21, 0, 0), (-5, 18, 22, 0, 0),
+            (9, 14, 16, 0, 0), (12, 7, 12, 0, 0)
+        ], exponent=0.85)
+        elbow = joint('Elbow_' + side, arm, (0, 0, -37))
+        elbow.rotation_euler.y = s*.23
+        loft('SleeveLower_' + side, elbow, red, [
+            (-34, 12, 13, 0, 0), (-34, 14, 15, 0, 0),
+            (-31, 14, 16, 0, 0), (-4, 17, 19, 0, 0),
+            (6, 16, 17, 0, 0), (13, 9, 10, 0, 0), (15, 4, 4, 0, 0)
+        ], exponent=0.9)
+        edge_band('Cuff_' + side, elbow, ink, (-33.5, 13.5, 14, 0, 0), 1,
+                  lambda x,y,z,a: (x,y,z))
+        hand = joint('Hand_' + side, elbow, (0, 0, -32))
+        loft('Palm_' + side, hand, skin, [
+            (-23, 3, 3, 0, 0), (-21, 9, 7, 0, 0), (-15, 11, 10, 0, 0),
+            (-9, 10, 9, 0, 0), (-4, 7, 7, 0, 0), (4, 8, 8, 0, 0)
+        ])
+        sweep('Thumb_' + side, hand, skin, [
+            (-s*3,-4,-7,4,4), (-s*8,-7,-10,5,5),
+            (-s*9,-7,-14,4,4), (-s*9,-7,-16,2,2)
+        ])
+        if side == 'R':
+            finger = joint('Pointing', hand, (-s*4, -3, -17))
+            sweep('Index', finger, skin, [
+                (0,0,0,4,4), (0,-2,-7,4.4,4), (0,-4,-16,3.4,3.6),
+                (0,-5,-20,3,3), (0,-5,-22,1.2,1.5)
+            ])
+            finger.scale = (0.001,)*3
+
+
+def build_legs(pelvis, skin, ink):
+    sock = make_mat('Shin_Sock', '#FFFDF6')
+    shoe = make_mat('Shin_Shoe', '#FFD569')
+    for side, s in SIDES:
+        leg = joint('Leg_' + side, pelvis, (s*34, 0, -17))
+        loft('Calf_' + side, leg, skin, [
+            (-39, 9, 9, 0, 0), (-30, 10, 10, 0, 0),
+            (-10, 13, 14, 0, 0), (4, 14, 14, 0, 0)
+        ])
+        knee = joint('Knee_' + side, leg, (0, 0, -30))
+        loft('Sock_' + side, knee, sock, [
+            (-26, 7.6, 8.2, 0, 0), (-20, 8, 9, 0, 0),
+            (-6, 10.4, 10.8, 0, 0), (-3, 10.4, 11, 0, 0), (-3, 9, 9, 0, 0)
+        ])
+        edge_band('Sock_' + side, knee, ink, (-3.4,10.3,11,0,0), 1,
+                  lambda x,y,z,a: (x,y,z))
+        # A continuous low slipper profile. The toe turns out and lifts slightly.
+        foot = joint('ShoeGrp_' + side, knee, (0, 0, -33))
+        foot.rotation_euler.z = s*0.67
+        loft('Shoe_' + side, foot, shoe, [
+            (0, 11, 19, 0, -9), (0.5, 13, 24, 0, -11), (3, 13, 25, 0, -12),
+            (6, 12, 24, 0, -12), (9, 11.5, 15, 0, -4),
+            (11, 10, 11, 0, 0), (15, 6, 5, 0, -6), (18, 3, 3, 0, -7),
+        ], exponent=0.86)
+
+
+def build_snack(torso, ink):
+    # The artwork in the reference wraps over three faces of the hexagon.
+    box = joint('Chocobi', torso)
+    label = make_textured_mat('Shin_Chocobi', 'chocobi.png')
+    lime = make_mat('Shin_Lime', '#ACDF51')
+    paper = make_mat('Shin_Paper', '#FFF3C3')
+    cocoa = make_mat('Shin_Cocoa', '#673022')
+    corners = [(33*math.cos(i*math.pi/3), 33*math.sin(i*math.pi/3)) for i in range(6)]
+    def ring(radius, z):
+        return [(x*radius, y*radius, z) for x,y in corners]
+    verts, faces = join_rings([ring(1,-42), ring(1,42)])
+    carton = mesh('Wrapper', box, label, verts, faces[1:-1], closed=False)
+    uv = carton.data.uv_layers.new(name='Print')
+    for poly in carton.data.polygons:
+        poly.use_smooth = False
+        for index in poly.loop_indices:
+            x,y,z = verts[carton.data.loops[index].vertex_index]
+            u = .5+x/67
+            uv.data[index].uv = (1-u if poly.index < 3 else u, .5+z/86)
+    verts, faces = join_rings([ring(.94,-41), ring(.94,42), ring(1,42)])
+    mesh('Ink_Lining', box, paper, verts, [f[::-1] for f in faces[:-2]]+faces[-2:-1], closed=False)
+    mesh('Ink_Contents', box, cocoa, ring(.945,35), [tuple(range(6))], closed=False)
+    for name,z in [('Rim',42), ('Base',-42)]:
+        verts, faces = join_rings([ring(1.02,z-1),ring(1.02,z+1)])
+        mesh('Ink_'+name, box, ink, verts, faces[1:-1], closed=False)
+    flap = joint('Lid', box, (0,28.58,42))
+    flap.rotation_euler.x = -2.05
+    mesh('Ink_Flap', flap, lime, *join_rings([[(x,y-28.58,z) for x,y in corners] for z in [0,1.4]]))
+    mesh('Ink_Tab', flap, make_mat('Shin_Tab','#E34785'),
+         [(-3,-42,1.6),(3,-42,1.6),(3,-16,1.6),(-3,-16,1.6)], [(0,1,2,3)], closed=False)
+    biscuit = joint('Biscuit', torso)
+    rows = []
+    for depth,scale in [(-4,.76),(-3,1),(3,1),(4,.76)]:
+        row = []
+        for i in range(10):
+            for bevel in (-.044,.044):
+                a = math.tau*i/10+bevel
+                radius = (17 if i%2==0 else 8.6)*scale
+                row.append((radius*math.sin(a),depth,radius*math.cos(a)))
+        rows.append(row)
+    mesh('ChocolateStar', biscuit, make_mat('Shin_Biscuit','#A95029'), *join_rings(rows), smooth=1)
+    for i in range(5):
+        a = math.tau*i/5
+        x, z = 8*math.sin(a), 8*math.cos(a)
+        sweep('Ink_Crumb_'+str(i), biscuit, cocoa, [
+            (x,-4,z-1.5,.4,.4), (x,-4,z,1.45,1.45), (x,-4,z+1.5,.4,.4)
+        ])
+    box.scale = biscuit.scale = (0.001,)*3
 
 
 def build_shinchan():
     clear_scene()
     clear_mat_cache()
-
-    head_tex_file = generate_tripo_head_texture()
-
-    # Exact Tripo3D H3.1 Color Palette
-    mat_head = make_textured_mat("Shin_TripoHead", head_tex_file, roughness=0.76)
-    mat_skin = make_mat("Shin_Skin", "#F1BA96", roughness=0.76)
-    mat_brow = make_mat("Shin_Brow", "#201F23", roughness=0.82)
-    mat_shirt = make_mat("Shin_RedShirt", "#D63B34", roughness=0.72)
-    mat_shorts = make_mat("Shin_MustardShorts", "#DFBF67", roughness=0.74)
-    mat_sock = make_mat("Shin_WhiteSock", "#F4F3EE", roughness=0.78)
-    mat_shoe = make_mat("Shin_OchreShoe", "#C67E2B", roughness=0.58)
-    mat_sole = make_mat("Shin_ShoeSole", "#A6651F", roughness=0.76)
-
-    root = make_empty("Shinchan_Root", (0, 0, 0))
-
-    # --- PELVIS & LOOSE MUSTARD-YELLOW SHORTS (Z = 0.27) ---
-    pelvis = make_empty("Pelvis", (0, 0, 0.27), parent=root)
-    shorts_top = add_cylinder(
-        "Shorts_Waist",
-        radius=0.148,
-        radius_top=0.140,
-        depth=0.115,
-        location=(0, -0.006, 0.012),
-        mat=mat_shorts,
-        parent=pelvis,
-    )
-    add_subsurf(shorts_top, 1)
-
-    # Wide loose cylindrical shorts leg openings (iconic gap around bare calves, matching step_6 & step_18!)
-    for side, sx in [("L", -0.072), ("R", 0.072)]:
-        sleg = add_cylinder(
-            f"Shorts_Leg{side}",
-            radius=0.078,
-            radius_top=0.074,
-            depth=0.105,
-            location=(sx, -0.005, -0.052),
-            rotation=(0, 0.08 if side == "L" else -0.08, 0),
-            mat=mat_shorts,
-            parent=pelvis,
-        )
-        add_subsurf(sleg, 1)
-
-    # Subtle rounded bottom for Butt Dance animation
-    add_sphere("Butt_L", 0.062, location=(-0.052, 0.070, -0.005), scale=(0.95, 0.85, 0.88), mat=mat_shorts, parent=pelvis)
-    add_sphere("Butt_R", 0.062, location=(0.052, 0.070, -0.005), scale=(0.95, 0.85, 0.88), mat=mat_shorts, parent=pelvis)
-
-    # --- STRAIGHT BARE CALVES, CUFFED WHITE SOCKS & BULBOUS OCHRE SLIP-ON SHOES (Pivot Z = 0.20) ---
-    for side, sx in [("L", -0.074), ("R", 0.074)]:
-        leg = make_empty(f"Leg_{side}", (sx, 0.0, 0.20), parent=root)
-        toe_yaw = 0.24 if side == "L" else -0.24  # cute relaxed standing toe-out stance (step_6!)
-
-        # Bare leg / calf
-        add_cylinder(f"Thigh_{side}", 0.031, 0.095, radius_top=0.038, location=(0, 0, -0.048), mat=mat_skin, parent=leg)
-        # Cuffed off-white ankle sock
-        add_cylinder(f"Sock_{side}", 0.032, 0.062, radius_top=0.036, location=(0, 0, -0.118), mat=mat_sock, parent=leg)
-        add_cylinder(f"SockCuff_{side}", 0.038, 0.012, location=(0, 0, -0.090), mat=mat_sock, parent=leg)
-
-        # Warm ochre-caramel rounded bulbous slip-on shoe (flat sole planted at Z=0 -> local z=-0.20)
-        shoe_grp = make_empty(f"ShoeGrp_{side}", (0, -0.026, -0.168), parent=leg)
-        shoe_grp.rotation_euler = (0, 0, toe_yaw)
-        add_sphere(
-            f"Shoe_{side}",
-            0.044,
-            location=(0, 0, 0.0),
-            scale=(0.96, 1.54, 0.70),
-            mat=mat_shoe,
-            parent=shoe_grp,
-        )
-        # Slightly upturned rounded toe bump
-        add_sphere(
-            f"ShoeToe_{side}",
-            0.034,
-            location=(0, -0.044, 0.006),
-            scale=(0.96, 1.05, 0.64),
-            mat=mat_shoe,
-            parent=shoe_grp,
-        )
-        add_cylinder(
-            f"ShoeSole_{side}",
-            0.042,
-            0.014,
-            location=(0, -0.006, -0.025),
-            mat=mat_sole,
-            parent=shoe_grp,
-        )
-
-    # --- BOXY BRIGHT-RED T-SHIRT TORSO (Child of Pelvis at +0.035 -> world Z = 0.305) ---
-    torso = make_empty("Torso", (0, 0, 0.035), parent=pelvis)
-    create_boxy_red_shirt("Shirt_Body", mat_shirt, torso)
-    # Solid tucked neck connecting torso collar cleanly into the head base
-    add_cylinder("Neck", 0.056, 0.105, location=(0, 0, 0.270), mat=mat_skin, parent=torso)
-
-    # --- SHORT STUBBY A-POSE ARMS & CUTE MITTEN-THUMB HANDS (step_6, step_8, step_18) ---
-    for side, sx in [("L", -0.128), ("R", 0.128)]:
-        arm = make_empty(f"Arm_{side}", (sx, -0.012, 0.212), parent=torso)
-        sign = -1.0 if side == "L" else 1.0
-        tilt = -sign * 0.42  # relaxed natural downward A-pose!
-
-        # Seamless flared red short sleeve
-        sleeve = add_cylinder(
-            f"Sleeve_{side}",
-            radius=0.046,
-            radius_top=0.040,
-            depth=0.105,
-            location=(sign * 0.028, 0, -0.035),
-            rotation=(0, tilt, 0),
-            mat=mat_shirt,
-            parent=arm,
-        )
-        add_subsurf(sleeve, 1)
-
-        # Short stubby bare forearm
-        add_cylinder(
-            f"Forearm_{side}",
-            radius=0.027,
-            radius_top=0.032,
-            depth=0.115,
-            location=(sign * 0.062, -0.006, -0.112),
-            rotation=(0.06, tilt * 0.65, 0),
-            mat=mat_skin,
-            parent=arm,
-        )
-
-        # Stylized simplified rounded mitten-hand with distinct inner thumb (step_6 & step_18!)
-        hx, hy, hz = sign * 0.082, -0.012, -0.174
-        add_sphere(f"Hand_{side}", 0.034, location=(hx, hy, hz), scale=(0.94, 0.86, 1.08), mat=mat_skin, parent=arm)
-        add_sphere(
-            f"Thumb_{side}",
-            0.016,
-            location=(hx - sign * 0.024, hy - 0.014, hz + 0.008),
-            scale=(0.88, 1.15, 0.95),
-            mat=mat_skin,
-            parent=arm,
-        )
-
-    # --- TRIPO3D-FAITHFUL HEAD + SCULPTED EARS + 3D ARCHED CATERPILLAR EYEBROWS ---
-    head = make_empty("Head", (0, 0, 0.242), parent=torso)
-    create_tripo_sculpted_head("Head_Skin", mat_head, head)
-    create_sculpted_ear("Ear_L", -1.0, mat_skin, head)
-    create_sculpted_ear("Ear_R", 1.0, mat_skin, head)
-
-    # Sculpted 3D thick arched black caterpillar eyebrows embossed cleanly onto the forehead (step_6, step_8, step_18!)
-    def brow_point(phi_deg, theta_deg, lift=0.008):
-        p = math.radians(phi_deg)
-        t = math.radians(theta_deg)
-        nx = math.cos(t) * math.sin(p)
-        ny = -math.cos(t) * math.cos(p)
-        nz = math.sin(t)
-        pt = _deform_tripo_head_point(nx, ny, nz)
-        # Offset outward slightly along surface direction and add head mesh center Z (0.215)
-        out = Vector((nx, ny, nz)).normalized() * lift
-        return (pt.x + out.x, pt.y + out.y, pt.z + out.z + 0.215)
-
-    brow_r_pts = [
-        brow_point(7.5, 21.5, 0.009),
-        brow_point(14.0, 26.8, 0.010),
-        brow_point(22.5, 27.5, 0.010),
-        brow_point(30.5, 22.8, 0.009),
-        brow_point(36.0, 17.5, 0.008),
-    ]
-    brow_l_pts = [(-x, y, z) for (x, y, z) in brow_r_pts]
-    brow_radii = [0.017, 0.022, 0.022, 0.019, 0.014]
-    create_curved_tube("Eyebrow_R", brow_r_pts, brow_radii, mat=mat_brow, parent=head)
-    create_curved_tube("Eyebrow_L", brow_l_pts, brow_radii, mat=mat_brow, parent=head)
-
-    out_dir = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "public", "models"))
-    os.makedirs(out_dir, exist_ok=True)
-    export_glb(os.path.join(out_dir, "shinchan.glb"))
+    skin = make_mat('Shin_Skin', SKIN)
+    ink = make_mat('Shin_Ink', INK)
+    root = joint('Shinchan_Root', None)
+    pelvis = joint('Pelvis', root, (0, 0, 80))
+    torso = joint('Torso', pelvis, (0, 0, 10))
+    build_clothes(pelvis, torso, skin, ink)
+    build_legs(pelvis, skin, ink)
+    build_head(torso, skin, ink)
+    build_snack(torso, ink)
+    export_character('shinchan')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     build_shinchan()

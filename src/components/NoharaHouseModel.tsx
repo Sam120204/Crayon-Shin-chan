@@ -51,6 +51,11 @@ function findInteractableId(obj: THREE.Object3D | null): InteractableId | null {
   return null;
 }
 
+function showFrontGarden(meshes: THREE.Mesh[], visible: boolean) {
+  if (meshes[0]?.visible === visible) return;
+  for (const mesh of meshes) mesh.visible = visible;
+}
+
 function isWalkableMesh(name: string): boolean {
   return WALKABLE_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
@@ -96,6 +101,24 @@ export function NoharaHouseModel({
 
     return cloned;
   }, [loadedScene, isCustomModel]);
+
+  // Cut away the near side of the garden at eye level. Keep the entire
+  // perimeter in the dollhouse view and restore it as the camera turns.
+  const frontGarden = useRef<THREE.Mesh[]>([]);
+  const kennel = useRef<THREE.Object3D | undefined>(undefined);
+  useEffect(() => {
+    const nodes: THREE.Mesh[] = [];
+    if (!isCustomModel) {
+      scene.traverse(obj => {
+        if (obj instanceof THREE.Mesh &&
+          /^(Picket|Gate_|Nohara_Nameplate|Red_Mailbox|Fence_Front|Shrub_[0-4]_|Flower_[0-4]_)/.test(obj.name)) {
+          nodes.push(obj);
+        }
+      });
+    }
+    frontGarden.current = nodes;
+    kennel.current = isCustomModel ? undefined : scene.getObjectByName('Shiro_Doghouse');
+  }, [scene, isCustomModel]);
 
   // Cache references to named Blender nodes & their resting transforms
   const nodesRef = useRef<{
@@ -208,6 +231,21 @@ export function NoharaHouseModel({
   // Smooth interactive animations every frame
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
+    const eye = state.camera.position;
+    const outsideFence = eye.z > 5.6 && eye.y < 2.45;
+    showFrontGarden(frontGarden.current, !outsideFence);
+    // A low orbit around the two characters can put the camera inside the
+    // kennel or just behind a sliding pane. Restore them outside close-ups.
+    const orbit = state.controls as { target?: THREE.Vector3 } | null;
+    const target = orbit?.target;
+    const inYard = target && target.z > 2.55 && target.x < -1.65 &&
+      target.x > -3.85 && eye.distanceTo(target) < 3.7 && eye.y < 1.9;
+    if (kennel.current) {
+      kennel.current.visible = !(inYard && eye.x < -3.84 && Math.abs(eye.z - 3.08) < 1.15);
+    }
+    for (const door of [nodesRef.current.doorEngawaL, nodesRef.current.doorEngawaR]) {
+      if (door) door.visible = !(inYard && eye.z < 1.6);
+    }
     const lerpSpeed = 7.5 * dt;
     const { rest } = nodesRef.current;
 
@@ -289,6 +327,10 @@ export function NoharaHouseModel({
       if (dist > 6) return; // Ignore orbit drags
     }
 
+    // Three.js raycasting includes meshes hidden by room/yard cutaways.
+    for (let node: THREE.Object3D | null = e.object; node; node = node.parent) {
+      if (!node.visible) return;
+    }
     const interactId = findInteractableId(e.object);
     if (interactId) {
       e.stopPropagation();

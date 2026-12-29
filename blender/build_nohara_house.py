@@ -81,7 +81,7 @@ def make_materials():
         "ceramic": make_mat("Ceramic_White", "#F8FAFC", roughness=0.18),
         "metal": make_mat("Metal_Chrome", "#CFD8E2", roughness=0.22, metallic=0.88),
         "metal_dark": make_mat("Metal_Dark", "#353942", roughness=0.38, metallic=0.72),
-        "shiro_roof": make_pbr_mat("Shiro_BlueRoof", "carport_blue", normal_strength=0.85),
+        "shiro_roof": make_mat("Shiro_BlueRoof", "#3676D3"),
         "shiro_wall": make_pbr_mat("Shiro_WhiteWood", "wall_siding", normal_strength=0.70),
         "kotatsu_trim": make_mat("Kotatsu_Trim", "#EBC756", roughness=0.86),
         "rug_green": make_pbr_mat("Living_Rug", "tatami_mat", normal_strength=0.65),
@@ -239,7 +239,9 @@ def build_yard(M):
     add_box("Gate_LeafR", (0.66, 0.06, 0.90), (1.74, -5.42, 0.54), rotation=(0, 0, -1.12), mat=M["trim_wood"], parent=yard, bevel=0.01)
 
     # --- SHIRO'S WHITE WOODEN DOGHOUSE WITH BLUE GABLE ROOF & "SHIRO" PLAQUE ---
-    doghouse = make_empty("Shiro_Doghouse", (-4.8, -3.75, 0.035), parent=yard)
+    doghouse = make_empty("Shiro_Doghouse", (-4.49, -3.08, 0.035), parent=yard)
+    doghouse.rotation_euler.z = 0.57
+    doghouse.scale = (0.91, 0.91, 0.91)
     add_box("Doghouse_Floor", (1.08, 1.18, 0.08), (0, 0, 0.04), mat=M["wood_engawa"], parent=doghouse, bevel=0.015)
     add_box("Doghouse_WallL", (0.08, 1.06, 0.72), (-0.44, 0, 0.44), mat=M["shiro_wall"], parent=doghouse)
     add_box("Doghouse_WallR", (0.08, 1.06, 0.72), (0.44, 0, 0.44), mat=M["shiro_wall"], parent=doghouse)
@@ -247,16 +249,50 @@ def build_yard(M):
     for vz in [0.46, 0.56, 0.66]:
         add_box(f"Doghouse_Vent_{vz}", (0.04, 0.48, 0.035), (0.49, 0, vz), mat=M["shiro_roof"], parent=doghouse)
     add_box("Doghouse_WallBack", (0.96, 0.08, 0.72), (0, 0.48, 0.44), mat=M["shiro_wall"], parent=doghouse)
-    add_box("Doghouse_FrontL", (0.24, 0.08, 0.72), (-0.36, -0.48, 0.44), mat=M["shiro_wall"], parent=doghouse)
-    add_box("Doghouse_FrontR", (0.24, 0.08, 0.72), (0.36, -0.48, 0.44), mat=M["shiro_wall"], parent=doghouse)
-    add_box("Doghouse_FrontTop", (0.96, 0.08, 0.22), (0, -0.48, 0.70), mat=M["shiro_wall"], parent=doghouse)
-    add_gable_roof("Doghouse_Roof", 1.28, 1.36, 0.48, ridge_along="Y", location=(0, 0, 0.78), mat=M["shiro_roof"], parent=doghouse)
-    # Crisp white gable fascia trim on Shiro's doghouse
-    sign_s = add_box("Doghouse_Sign", (0.42, 0.04, 0.18), (0, -0.55, 0.78), mat=M["sign_shiro"], parent=doghouse)
+    # A continuous arch above the opening, with a recessed inner reveal.
+    depth = 0.08
+    contour = [(-0.48, 0.08), (-0.235, 0.08)]
+    for i in range(25):
+        a = math.pi * i / 24
+        contour.append((-0.235 * math.cos(a), 0.355 + 0.235 * math.sin(a)))
+    contour.extend([(0.235, 0.08), (0.48, 0.08), (0.48, 0.79), (0, 1.13), (-0.48, 0.79)])
+    n = len(contour)
+    vertices = [(x, y, z) for y in (-0.54, -0.54 + depth) for x, z in contour]
+    faces = [tuple(range(n)), tuple(reversed(range(n, n * 2)))]
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append((j, i, i+n, j+n))
+    facade_mesh = bpy.data.meshes.new("Kennel_Arch")
+    facade_mesh.from_pydata(vertices, [], faces)
+    facade = bpy.data.objects.new("Doghouse_Arch", facade_mesh)
+    bpy.context.scene.collection.objects.link(facade)
+    assign_mat(facade, M["shiro_wall"])
+    apply_box_uv(facade)
+    facade.parent = doghouse
+    add_gable_roof("Doghouse_Gable", 0.96, 0.97, 0.34, ridge_along="Y",
+                   location=(0, 0.025, 0.79), mat=M["shiro_wall"], parent=doghouse)
+    trim = make_mat("Kennel_Trim", "#B6E4FA")
+    for side in (-1, 1):
+        slope = (0, side * math.atan(0.70), 0)
+        add_box("Doghouse_Roof", (0.77, 1.31, 0.074), (side*0.292, 0, 0.96),
+                rotation=slope, parent=doghouse, mat=M["shiro_roof"], bevel=0.012)
+        add_box("Doghouse_Eaves", (0.77, 0.03, 0.034), (side*0.292, -0.65, 0.93),
+                rotation=slope, parent=doghouse, mat=trim, bevel=0.006)
+    add_cylinder("Doghouse_Ridge", 0.05, 1.34, (0, 0, 1.16), (math.pi/2, 0, 0),
+                 mat=M["shiro_roof"], parent=doghouse)
+    sign_s = add_box("Doghouse_Sign", (0.44, 0.042, 0.17), (0, -0.568, 0.745),
+                     mat=M["sign_shiro"], parent=doghouse)
     apply_planar_face_uv(sign_s)
     # Red dog bowl with kibble
-    add_cylinder("Dog_Bowl", 0.16, 0.08, radius_top=0.14, location=(0.76, -0.42, 0.04), mat=M["mailbox_red"], parent=doghouse)
-    add_sphere("Dog_Kibble", 0.11, location=(0.76, -0.42, 0.072), scale=(1.0, 1.0, 0.42), mat=M["kibble"], parent=doghouse)
+    add_cylinder("Dog_Bowl", 0.16, 0.08, radius_top=0.14, location=(0.40, -0.81, 0.04), mat=M["mailbox_red"], parent=doghouse)
+    add_sphere("Dog_Kibble", 0.11, location=(0.40, -0.81, 0.072), scale=(1.0, 1.0, 0.42), mat=M["kibble"], parent=doghouse)
+
+    # Individual pieces break up the flat surface of the kibble.
+    for i in range(12):
+        a = math.tau * i / 12
+        r = 0.076 if i % 2 else 0.042
+        add_sphere("Dog_Kibble_Piece", 0.023, (0.40 + r*math.cos(a), -0.81 + r*math.sin(a), 0.114 - r*0.18),
+                   mat=M["kibble"], parent=doghouse, segments=10, rings=6)
 
     # --- WOODEN ENGAWA PORCH (along Living Room front) ---
     add_box_bounds("Engawa_Deck", -5.55, -0.25, -2.38, -1.48, 0.16, 0.24, mat=M["wood_floor"], parent=yard, bevel=0.015, uv_scale=0.6)
@@ -264,8 +300,10 @@ def build_yard(M):
         add_box(f"Engawa_Post_{px}", (0.12, 0.12, 0.18), (px, -2.25, 0.09), mat=M["trim_wood"], parent=yard)
     add_box("Engawa_StepStone", (0.90, 0.46, 0.12), (-2.9, -2.66, 0.06), mat=M["stone"], parent=yard, bevel=0.035)
 
+    build_porch_garden(yard, M)
+
     # --- LAUNDRY POLE (Monohoshi) WITH SHIN-CHAN'S CLOTHES ---
-    laundry = make_empty("Yard_Laundry", (-6.22, -2.15, 0.035), parent=yard)
+    laundry = make_empty("Yard_Laundry", (-6.22, -1.05, 0.035), parent=yard)
     add_cylinder("Laundry_Post1", 0.032, 1.65, location=(0, -0.9, 0.82), mat=M["metal"], parent=laundry)
     add_cylinder("Laundry_Post2", 0.032, 1.65, location=(0, 0.9, 0.82), mat=M["metal"], parent=laundry)
     add_cylinder("Laundry_Bar", 0.022, 2.0, location=(0, 0, 1.55), rotation=(math.pi / 2, 0, 0), mat=M["metal"], parent=laundry)
@@ -340,6 +378,76 @@ def build_yard(M):
     add_box_bounds("Yard_ShedRoof", -7.02, -5.78, 0.12, 1.78, 1.74, 1.88, mat=M["metal_dark"], parent=yard, bevel=0.015)
 
     return yard
+
+
+def build_porch_garden(yard, M):
+    """Small yard details grouped by material to keep draw calls low."""
+    import random
+    import bmesh
+    from mathutils import Matrix
+
+    rng = random.Random(21)
+    beds = {}
+    def oval(material, center, radii, angle=0.0, tilt=0.0):
+        if material not in beds:
+            beds[material] = bmesh.new()
+        matrix = (Matrix.Translation(center) @ Matrix.Rotation(angle, 4, 'Z')
+                  @ Matrix.Rotation(tilt, 4, 'Y') @ Matrix.Diagonal((*radii, 1)))
+        bmesh.ops.create_uvsphere(beds[material], u_segments=8, v_segments=6,
+                                  radius=1, matrix=matrix)
+
+    clay = make_mat("Clay", "#D87447")
+    lip = make_mat("Pot_Rim", "#F49C68")
+    leaf = make_mat("Leaf", "#60A64C")
+    petal = make_mat("Daisy", "#FFFCEE")
+    for index, (x, y, scale) in enumerate([(-1.65, -2.10, 0.91), (-1.26, -2.12, 0.68)]):
+        pot = make_empty(f"Planter_{index}", (x, y, 0.24), parent=yard)
+        pot.scale = (scale,) * 3
+        add_cylinder("Pot", 0.128, 0.26, (0, 0, 0.13), radius_top=0.18, mat=clay, parent=pot)
+        add_cylinder("Pot_Rim", 0.19, 0.055, (0, 0, 0.251), mat=lip, parent=pot)
+        add_cylinder("Soil", 0.165, 0.02, (0, 0, 0.275), mat=M["trunk"], parent=pot)
+        for k in range(10):
+            a = k * math.pi / 5
+            oval(leaf if k % 2 else M["shrub_hi"],
+                 (x + 0.11 * scale * math.cos(a), y + 0.11 * scale * math.sin(a), 0.24 + 0.37 * scale),
+                 (0.065 * scale, 0.043 * scale, 0.165 * scale), a, 0.85 if k % 2 else 0.50)
+        for k in range(5):
+            a = k * 2.4
+            fx, fy = x + math.cos(a) * 0.11 * scale, y + math.sin(a) * 0.095 * scale
+            h = scale * rng.uniform(0.48, 0.66)
+            oval(leaf, (fx, fy, 0.24 + h * 0.75), (0.009, 0.009, h * 0.25))
+            for j in range(5):
+                t = j * math.tau / 5
+                oval(M["flower_pink"] if index == 0 else petal,
+                     (fx + math.cos(t) * 0.048, fy, 0.24 + h + math.sin(t) * 0.048),
+                     (0.038, 0.025, 0.039))
+            oval(M["flower_yellow"], (fx, fy - 0.026, 0.24 + h), (0.03, 0.02, 0.03))
+
+    # Scatter short, fanned blades and tiny daisies around the edges of the play area.
+    for i in range(92):
+        x, y = rng.uniform(-5.6, -0.34), rng.uniform(-5.1, -2.45)
+        if -3.8 < x < -2.12 and -4.6 < y < -2.45:
+            continue
+        h = rng.uniform(0.032, 0.082)
+        for j in range(3):
+            oval(leaf if j % 2 else M["shrub_hi"], (x + (j-1) * 0.021, y, 0.04 + h * 0.25),
+                 (0.015, 0.009, h * 0.60), 0.15, (j-1)*0.72)
+        if i % 4 == 0:
+            for j in range(5):
+                a = math.tau * j / 5
+                oval(petal, (x + math.cos(a)*0.023, y + math.sin(a)*0.019, 0.04+h+math.sin(a)*0.014),
+                     (0.019, 0.016, 0.012))
+            oval(M["flower_yellow"], (x, y-0.006, 0.05+h), (0.015, 0.015, 0.012))
+    for material, bm in beds.items():
+        mesh = bpy.data.meshes.new("Garden_" + material.name)
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new(mesh.name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.parent = yard
+        assign_mat(obj, material)
+        for face in mesh.polygons:
+            face.use_smooth = True
 
 
 def build_first_floor(M):

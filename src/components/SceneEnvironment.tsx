@@ -6,17 +6,17 @@ import type { TimeOfDay } from '../types/world';
 
 interface SceneEnvironmentProps {
   timeOfDay: TimeOfDay;
+  toon: boolean;
 }
 
 /**
  * Physically motivated directional warm-key / cool-fill lighting + procedural IBL.
- * Deliberately ZERO global <ambientLight> so shadows stay deep and micro-surface normal/roughness maps come alive.
+ * A soft fill keeps facial features legible under the cheek and brow.
  */
 const THEME_CONFIG: Record<
   TimeOfDay,
   {
     skyBg: string;
-    fogColor: string;
     keyColor: string;
     keyIntensity: number;
     keyPos: [number, number, number];
@@ -35,7 +35,6 @@ const THEME_CONFIG: Record<
 > = {
   morning: {
     skyBg: '#8CC4EB',
-    fogColor: '#B5D7EE',
     keyColor: '#FFE0AD',
     keyIntensity: 3.15,
     keyPos: [14, 12.5, 11],
@@ -53,7 +52,6 @@ const THEME_CONFIG: Record<
   },
   sunset: {
     skyBg: '#C87858',
-    fogColor: '#D6916E',
     keyColor: '#FF8D42',
     keyIntensity: 3.55,
     keyPos: [-18, 6.8, 10.5],
@@ -71,7 +69,6 @@ const THEME_CONFIG: Record<
   },
   night: {
     skyBg: '#10182C',
-    fogColor: '#16213A',
     keyColor: '#7DA4EC',
     keyIntensity: 1.25,
     keyPos: [-11, 14, -9],
@@ -96,7 +93,7 @@ const CLOUDS: { pos: [number, number, number]; scale: number; speed: number }[] 
   { pos: [-8, 12.2, -23], scale: 1.5, speed: 0.12 },
 ];
 
-export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
+export function SceneEnvironment({ timeOfDay, toon }: SceneEnvironmentProps) {
   const cfg = THEME_CONFIG[timeOfDay];
   const cloudGroupRef = useRef<THREE.Group>(null);
 
@@ -111,7 +108,7 @@ export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
   return (
     <>
       <color attach="background" args={[cfg.skyBg]} />
-      <fog attach="fog" args={[cfg.fogColor, 26, 62]} />
+      <fog attach="fog" args={[cfg.skyBg, 26, 62]} />
 
       {/* Procedural IBL Environment: drives realistic specular/metal/normal reflections with zero external HDR dependencies */}
       <Environment resolution={256} frames={1} environmentIntensity={cfg.envIntensity}>
@@ -153,14 +150,15 @@ export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
         />
       </Environment>
 
-      {/* Low-intensity sky/ground bounce only (ZERO flat ambientLight wash!) */}
+      <ambientLight color={timeOfDay === 'night' ? '#cbd7ff' : '#fffafa'}
+        intensity={(toon ? 1 : 0.62) * (timeOfDay === 'morning' ? 1.9 : timeOfDay === 'sunset' ? 1.4 : 1.16)} />
       <hemisphereLight args={[cfg.hemiSky, cfg.hemiGround, cfg.hemiIntensity]} />
 
       {/* Primary Warm Directional Key Light (raking angle wakes up normal & roughness micro-relief) */}
       <directionalLight
         position={cfg.keyPos}
-        intensity={cfg.keyIntensity}
-        color={cfg.keyColor}
+        intensity={cfg.keyIntensity * (toon ? 0.53 : 0.74)}
+        color={toon && timeOfDay === 'morning' ? '#fff6e7' : cfg.keyColor}
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-left={-13}
@@ -194,7 +192,7 @@ export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
 
       {/* Horizon Ground Plane extending smoothly into Kasukabe fog */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.36, 0]} receiveShadow>
-        <planeGeometry args={[120, 120]} />
+        <planeGeometry args={[200, 200]} />
         <meshStandardMaterial
           color={timeOfDay === 'night' ? '#18241E' : timeOfDay === 'sunset' ? '#6D7A4C' : '#73A15B'}
           roughness={0.94}

@@ -491,7 +491,7 @@ def add_gable_roof(
     return obj
 
 
-def export_glb(filepath, draco=False):
+def export_glb(filepath, draco=False, **options):
     """Export entire scene to a lightweight glTF 2.0 binary (.glb)."""
     bpy.ops.export_scene.gltf(
         filepath=filepath,
@@ -501,5 +501,6 @@ def export_glb(filepath, draco=False):
         export_yup=True,
         export_materials="EXPORT",
         export_draco_mesh_compression_enable=draco,
+        **options,
     )
     print(f"[Blender] Exported GLB -> {filepath}")

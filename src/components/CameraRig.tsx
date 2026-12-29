@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import type { CameraMode } from '../types/world';
+import { ROOM_PRESETS, type CameraMode } from '../types/world';
 import type { ShinchanStateRef } from './ShinchanController';
 
 interface CameraRigProps {
@@ -15,13 +15,17 @@ interface CameraRigProps {
 export function CameraRig({ cameraMode, shinchanStateRef, cameraPreset }: CameraRigProps) {
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const { camera } = useThree();
-  const prevShinPos = useRef(new THREE.Vector3(-1.4, 0.035, 4.1));
+  const prevShinPos = useRef(new THREE.Vector3(...ROOM_PRESETS[0].shinchanPos));
   const presetGoalPos = useRef<THREE.Vector3 | null>(null);
   const presetGoalTarget = useRef<THREE.Vector3 | null>(null);
 
   // Trigger smooth camera glide when user picks a room preset
   useEffect(() => {
-    if (!cameraPreset) return;
+    if (!cameraPreset) {
+      presetGoalPos.current = null;
+      presetGoalTarget.current = null;
+      return;
+    }
     presetGoalPos.current = new THREE.Vector3(...cameraPreset.pos);
     presetGoalTarget.current = new THREE.Vector3(...cameraPreset.target);
   }, [cameraPreset]);
@@ -49,7 +53,14 @@ export function CameraRig({ cameraMode, shinchanStateRef, cameraPreset }: Camera
   const desiredLook = useRef(new THREE.Vector3());
   const deltaMove = useRef(new THREE.Vector3());
 
-  useFrame((_, delta) => {
+  useFrame(({ size, camera: lens }, delta) => {
+    if (lens instanceof THREE.PerspectiveCamera) {
+      const fov = THREE.MathUtils.clamp(34 * size.height / size.width, 43, 78);
+      if (lens.fov !== fov) {
+        lens.fov = fov;
+        lens.updateProjectionMatrix();
+      }
+    }
     const dt = Math.min(delta, 0.05);
     const ctrl = controlsRef.current;
     const shinPos = shinchanStateRef.current.position;
@@ -83,6 +94,9 @@ export function CameraRig({ cameraMode, shinchanStateRef, cameraPreset }: Camera
         camera.position.distanceTo(presetGoalPos.current) < 0.08 &&
         ctrl.target.distanceTo(presetGoalTarget.current) < 0.08
       ) {
+        camera.position.copy(presetGoalPos.current);
+        ctrl.target.copy(presetGoalTarget.current);
+        ctrl.update();
         presetGoalPos.current = null;
         presetGoalTarget.current = null;
       }
@@ -98,7 +112,9 @@ export function CameraRig({ cameraMode, shinchanStateRef, cameraPreset }: Camera
         ctrl.target.add(deltaMove.current);
       }
       // Gently pull orbit target toward Shin-chan's torso height
-      desiredLook.current.set(shinPos.x, shinPos.y + 0.65, shinPos.z);
+      const [startX, , startZ] = ROOM_PRESETS[0].shinchanPos;
+      const pair = Math.max(0, 1 - Math.hypot(shinPos.x - startX, shinPos.z - startZ) / 1.1);
+      desiredLook.current.set(shinPos.x - 0.33 * pair, shinPos.y + 0.515, shinPos.z);
       ctrl.target.lerp(desiredLook.current, Math.min(1, 4.5 * dt));
       ctrl.update();
     }
@@ -114,10 +130,10 @@ export function CameraRig({ cameraMode, shinchanStateRef, cameraPreset }: Camera
       dampingFactor={0.08}
       enableRotate={cameraMode !== 'pov'}
       enablePan={cameraMode === 'orbit'}
-      minDistance={2.2}
+      minDistance={0.85}
       maxDistance={30}
       maxPolarAngle={Math.PI / 2 - 0.04}
-      target={[0, 2.5, 0.2]}
+      target={ROOM_PRESETS[0].cameraTarget}
     />
   );
 }

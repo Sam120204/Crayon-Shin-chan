@@ -8,7 +8,7 @@ let cachedGradientMap: THREE.DataTexture | null = null;
  */
 export function getAnimeGradientMap(): THREE.DataTexture {
   if (cachedGradientMap) return cachedGradientMap;
-  const colors = new Uint8Array([142, 206, 255]);
+  const colors = new Uint8Array([25, 163, 255]);
   const tex = new THREE.DataTexture(colors, colors.length, 1, THREE.RedFormat);
   tex.minFilter = THREE.NearestFilter;
   tex.magFilter = THREE.NearestFilter;
@@ -32,7 +32,7 @@ function toToonMaterial(src: THREE.Material): THREE.Material {
     color: src.color.clone(),
     map: src.map,
     normalMap: src.normalMap,
-    normalScale: src.normalScale ? src.normalScale.clone().multiplyScalar(0.55) : new THREE.Vector2(0.5, 0.5),
+    normalScale: src.normalScale ? src.normalScale.clone().multiplyScalar(0.18) : new THREE.Vector2(0.5, 0.5),
     emissive: src.emissive ? src.emissive.clone() : new THREE.Color(0x000000),
     emissiveIntensity: src.emissiveIntensity ?? 1,
     gradientMap: getAnimeGradientMap(),
@@ -40,6 +40,19 @@ function toToonMaterial(src: THREE.Material): THREE.Material {
     opacity: src.opacity,
     side: src.side,
   });
+  // Preserve the flat cels and face ink, with enough diffuse light to read the time of day.
+  if (/^(Shin|Shiro)_/.test(src.name) && !src.name.includes('Wood') && !src.name.includes('Roof')) {
+    toon.emissive.copy(src.color);
+    toon.emissiveMap = src.map;
+    toon.emissiveIntensity = 0.57;
+    toon.color.multiplyScalar(0.43);
+  }
+  // Plaster scratches belong to the detailed material, keep painted walls clean.
+  if (src.name === 'Ext_Plaster' || src.name === 'Int_Plaster') {
+    toon.map = null;
+    toon.normalMap = null;
+    toon.color.set('#fff0d6');
+  }
   toon.name = src.name ? `${src.name}_Toon` : 'AnimeToon';
   return toon;
 }
@@ -65,6 +78,7 @@ function createHullOutlineMaterial(thickness: number, colorHex: string): THREE.S
       uniform vec3 uColor;
       void main() {
         gl_FragColor = vec4(uColor, 1.0);
+        #include <colorspace_fragment>
       }
     `,
     side: THREE.BackSide,
@@ -85,10 +99,14 @@ export function attachCharacterOutlines(
   colorHex = '#241913'
 ) {
   const skipPrefixes = [
+    'Ink_',
     'Eye',
+    'SockCuff',
+    'ShoeToe',
     'Blush',
     'Mouth',
     'Nose',
+    'Neck_Fur',
     'Sideburn',
     'Finger',
     'Thumb',
@@ -121,6 +139,7 @@ export function attachCharacterOutlines(
     const hull = new THREE.Mesh(mesh.geometry, outlineMat);
     hull.name = `${mesh.name}_Outline`;
     hull.userData = { [OUTLINE_MESH_TAG]: true };
+    hull.raycast = () => {};
     hull.castShadow = false;
     hull.receiveShadow = false;
     hull.visible = enabled;
@@ -142,6 +161,7 @@ export function attachHouseLinework(root: THREE.Object3D, enabled: boolean) {
   if (foundExisting) return;
 
   const skipPrefixes = [
+    'Garden_',
     'Sakura_',
     'Shrub_',
     'Flower_',
@@ -181,6 +201,7 @@ export function attachHouseLinework(root: THREE.Object3D, enabled: boolean) {
     const line = new THREE.LineSegments(edges, lineMat);
     line.name = `${mesh.name}_InkEdge`;
     line.userData = { [OUTLINE_MESH_TAG]: true };
+    line.raycast = () => {};
     line.visible = enabled;
     mesh.add(line);
   }

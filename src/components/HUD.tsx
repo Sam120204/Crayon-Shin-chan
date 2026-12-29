@@ -1,19 +1,9 @@
-import { useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
-  Camera,
-  Eye,
-  Home,
-  Layers,
-  MapPin,
-  Moon,
-  Orbit,
-  Palette,
-  Sparkles,
-  Sun,
-  Sunrise,
-  Upload,
-  X,
+  ArrowBigUpDash, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp,
+  CircleHelp, Hand, House, MapPin, Moon, SlidersHorizontal, Sun, Sunset, Upload, X,
 } from 'lucide-react';
+import { ActionSticker, HouseSticker } from './Stickers';
 import {
   ROOM_PRESETS,
   type CameraMode,
@@ -47,6 +37,17 @@ interface HUDProps {
   onResetDefaultGlb: () => void;
 }
 
+const actions = [
+  ['beam', '动感光波'], ['butt', '屁屁舞'], ['chocobi', '吃巧克比'], ['callShiro', '叫小白'],
+] as const;
+const times = [['morning', '早晨', Sun], ['sunset', '黄昏', Sunset], ['night', '夜晚', Moon]] as const;
+const directions = [
+  ['up', '前进', ChevronUp], ['left', '向左', ChevronLeft],
+  ['down', '后退', ChevronDown], ['right', '向右', ChevronRight],
+] as const;
+
+type Menu = 'rooms' | 'camera' | 'settings' | 'help';
+
 export function HUD({
   currentRoom,
   cutaway,
@@ -67,339 +68,145 @@ export function HUD({
   onUploadCustomGlb,
   onResetDefaultGlb,
 }: HUDProps) {
-  const [showGlbModal, setShowGlbModal] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const toggle = (key: Menu) => setMenu(menu === key ? null : key);
 
-  const setPad = (dir: keyof VirtualPadState, pressed: boolean) => {
-    virtualPadRef.current[dir] = pressed;
-  };
+  useEffect(() => {
+    if (!menu) return;
+    function close(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMenu(null);
+    }
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Element && !event.target.closest('.toolbar')) setMenu(null);
+    }
+    window.addEventListener('keydown', close);
+    window.addEventListener('pointerdown', outside);
+    return () => {
+      window.removeEventListener('keydown', close);
+      window.removeEventListener('pointerdown', outside);
+    };
+  }, [menu]);
 
   return (
-    <div className="hud-layer">
-      {/* TOP BAR */}
-      <header className="hud-top">
-        <div className="brand-card">
-          <div className="brand-emblem" aria-hidden="true">
-            野
+    <div className="hud">
+      <header className="toolbar">
+        <button className="location raised" onClick={() => toggle('rooms')} aria-expanded={menu === 'rooms'} aria-label="切换房间">
+          <HouseSticker />
+          <span><b>{isCustomModel ? '自定义场景' : '野原家'}</b>
+            <small><MapPin size={13} />{isCustomModel ? '本地模型' : currentRoom.zhLabel}</small>
+          </span>
+          <ChevronDown size={18} />
+        </button>
+
+        <div className="tools">
+          <div className="times raised" role="group" aria-label="时间">
+            {times.map(([id, label, Icon]) => (
+              <button key={id} id={'btn-time-' + id} title={label} aria-label={label}
+                aria-pressed={timeOfDay === id} onClick={() => onChangeTimeOfDay(id)}><Icon /></button>
+            ))}
           </div>
-          <div className="brand-title-group">
-            <h1 className="brand-title">野原家 · Nohara House 3D</h1>
-            <div className="brand-sub">
-              <span>Kasukabe · Blender GLB</span>
-              <span className="room-chip-live">
-                <MapPin size={11} />
-                {currentRoom.zhLabel}
-              </span>
-            </div>
-          </div>
+          {([['camera', '视角', Camera], ['settings', '场景设置', SlidersHorizontal], ['help', '玩法说明', CircleHelp]] as const)
+            .map(([key, label, Icon]) => <button key={key} className={'tool raised ' + key} onClick={() => toggle(key)}
+              title={label} aria-label={label} aria-expanded={menu === key}><Icon /></button>)}
         </div>
 
-        <div className="top-controls">
-          {/* Cutaway Mode */}
-          {!isCustomModel && (
-            <div className="pill-group" role="group" aria-label="House cutaway view">
-              <button
-                id="btn-cutaway-full"
-                className={`pill-btn ${cutaway === 'full' ? 'active' : ''}`}
-                onClick={() => onChangeCutaway('full')}
-                title="Full exterior with terracotta roofs"
-              >
-                <Home size={13} />
-                <span>Full House</span>
-              </button>
-              <button
-                id="btn-cutaway-2f"
-                className={`pill-btn ${cutaway === 'floor2' ? 'active' : ''}`}
-                onClick={() => onChangeCutaway('floor2')}
-                title="Lift upper roof to inspect 2nd floor"
-              >
-                <Layers size={13} />
-                <span>2F Open</span>
-              </button>
-              <button
-                id="btn-cutaway-1f"
-                className={`pill-btn ${cutaway === 'floor1' ? 'active' : ''}`}
-                onClick={() => onChangeCutaway('floor1')}
-                title="Dollhouse cutaway of 1st floor rooms"
-              >
-                <Layers size={13} />
-                <span>1F Open</span>
-              </button>
+        {menu && (
+          <section className={'panel raised ' + menu}>
+            <div className="panel-heading">
+              <h2>{{ rooms: '想去哪里？', camera: '镜头与楼层', settings: '场景设置', help: '怎么玩？' }[menu]}</h2>
+              <button aria-label="关闭" onClick={() => setMenu(null)}><X size={18} /></button>
             </div>
-          )}
-
-          {/* Camera Mode */}
-          <div className="pill-group" role="group" aria-label="Camera mode">
-            <button
-              id="btn-cam-follow"
-              className={`pill-btn ${cameraMode === 'follow' ? 'active-blue' : ''}`}
-              onClick={() => onChangeCameraMode('follow')}
-            >
-              <Camera size={13} />
-              <span>Follow</span>
-            </button>
-            <button
-              id="btn-cam-orbit"
-              className={`pill-btn ${cameraMode === 'orbit' ? 'active-blue' : ''}`}
-              onClick={() => onChangeCameraMode('orbit')}
-            >
-              <Orbit size={13} />
-              <span>Orbit</span>
-            </button>
-            <button
-              id="btn-cam-pov"
-              className={`pill-btn ${cameraMode === 'pov' ? 'active-blue' : ''}`}
-              onClick={() => onChangeCameraMode('pov')}
-            >
-              <Eye size={13} />
-              <span>Shin POV</span>
-            </button>
-          </div>
-
-          {/* Time of Day */}
-          <div className="pill-group" role="group" aria-label="Time of day">
-            <button
-              id="btn-time-morning"
-              className={`pill-btn ${timeOfDay === 'morning' ? 'active-yellow' : ''}`}
-              onClick={() => onChangeTimeOfDay('morning')}
-              title="Sunny Kasukabe Morning"
-            >
-              <Sun size={13} />
-            </button>
-            <button
-              id="btn-time-sunset"
-              className={`pill-btn ${timeOfDay === 'sunset' ? 'active-yellow' : ''}`}
-              onClick={() => onChangeTimeOfDay('sunset')}
-              title="Golden Sunset"
-            >
-              <Sunrise size={13} />
-            </button>
-            <button
-              id="btn-time-night"
-              className={`pill-btn ${timeOfDay === 'night' ? 'active-blue' : ''}`}
-              onClick={() => onChangeTimeOfDay('night')}
-              title="Cozy Kasukabe Night"
-            >
-              <Moon size={13} />
-            </button>
-          </div>
-
-          {/* Cinematic PBR vs Anime Toon Toggle */}
-          <button
-            id="btn-style-toggle"
-            className="icon-action-btn"
-            onClick={() => onChangeVisualStyle(visualStyle === 'toon' ? 'stylized' : 'toon')}
-            title="Switch between Cinematic Coupled-PBR and Anime Cel-Shaded Toon rendering"
-          >
-            <Palette size={14} />
-            <span>{visualStyle === 'toon' ? 'Anime Toon' : 'Cinematic PBR'}</span>
-          </button>
-
-          {/* Load Custom GLB (e.g. Sketchfab) */}
-          <button
-            id="btn-custom-glb"
-            className="icon-action-btn"
-            onClick={() => setShowGlbModal(true)}
-            title="Load a custom .glb 3D model (such as from Sketchfab or Blender)"
-          >
-            <Upload size={14} />
-            <span>{isCustomModel ? 'Custom GLB' : 'Import .GLB'}</span>
-          </button>
-        </div>
+            {menu === 'rooms' && !isCustomModel && ([1, 2] as const).map(floor => (
+              <div key={floor}>
+                <h3>{floor === 1 ? '一楼' : '二楼'}</h3>
+                <div className="choices rooms-list">
+                  {ROOM_PRESETS.filter(room => room.floor === floor).map(room => (
+                    <button key={room.id} id={'btn-room-' + room.id} aria-pressed={currentRoom.id === room.id}
+                      onClick={() => { onSelectRoom(room); setMenu(null); }}>{room.zhLabel}</button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {menu === 'camera' && <>
+              <h3>视角</h3>
+              <div className="choices">
+                {([['follow', '跟随'], ['orbit', '全景'], ['pov', '越肩']] as const).map(([key, label]) => (
+                  <button key={key} id={'btn-cam-' + key} aria-pressed={cameraMode === key}
+                    onClick={() => { onChangeCameraMode(key); setMenu(null); }}>{label}</button>
+                ))}
+              </div>
+              {!isCustomModel && <>
+                <h3>显示楼层</h3>
+                <div className="choices">
+                  {([['full', '整栋'], ['floor1', '一楼'], ['floor2', '二楼']] as const).map(([key, label]) => (
+                    <button key={key} aria-pressed={cutaway === key}
+                      onClick={() => { onChangeCutaway(key); setMenu(null); }}>{label}</button>
+                  ))}
+                </div>
+              </>}
+            </>}
+            {menu === 'settings' && <>
+              <h3>画面风格</h3>
+              <div className="choices">
+                <button aria-pressed={visualStyle === 'toon'} onClick={() => onChangeVisualStyle('toon')}>动画描边</button>
+                <button aria-pressed={visualStyle === 'stylized'} onClick={() => onChangeVisualStyle('stylized')}>柔光 3D</button>
+              </div>
+              <h3>本地模型</h3>
+              <button className="import" id="btn-custom-glb" onClick={() => fileInputRef.current?.click()}>
+                <Upload size={17} /> 导入 GLB 场景
+              </button>
+              <input hidden ref={fileInputRef} type="file" accept=".glb,.gltf" onChange={event => {
+                const file = event.target.files?.[0];
+                if (file) { onUploadCustomGlb(file); setMenu(null); }
+              }} />
+            </>}
+            {(menu === 'rooms' || menu === 'settings') && isCustomModel &&
+              <button className="import" onClick={() => { onResetDefaultGlb(); setMenu(null); }}><House size={16} /> 回到野原家</button>}
+            {menu === 'help' && <dl>
+              <dt>走动</dt><dd>点击地面或按 WASD</dd>
+              <dt>跑步</dt><dd>移动时按住 Shift</dd>
+              <dt>跳跃</dt><dd>空格键</dd>
+              <dt>互动</dt><dd>点击物品或靠近后按 E</dd>
+              <dt>动作</dt><dd>数字键 1 至 4</dd>
+              <dt>镜头</dt><dd>拖动旋转，滚轮或双指缩放</dd>
+              <dt>传送</dt><dd>点击左上角的小屋选房间</dd>
+            </dl>}
+          </section>
+        )}
       </header>
 
-      {/* MIDDLE LEFT: ROOM TELEPORT NAVIGATOR */}
-      <div className="hud-mid">
-        {!isCustomModel && (
-          <nav className="room-sidebar" aria-label="Room teleport menu">
-            <div className="sidebar-label">
-              <span>Rooms · 房间传送</span>
-            </div>
-            {ROOM_PRESETS.map((room) => (
-              <button
-                key={room.id}
-                id={`btn-room-${room.id}`}
-                className={`room-btn ${currentRoom.id === room.id ? 'active' : ''}`}
-                onClick={() => onSelectRoom(room)}
-              >
-                <div className="room-btn-text">
-                  <span className="room-btn-main">{room.label}</span>
-                  <span className="room-btn-zh">{room.zhLabel}</span>
-                </div>
-                <span className="room-floor-tag">{room.floor}F</span>
-              </button>
-            ))}
-          </nav>
-        )}
-      </div>
-
-      {/* BOTTOM BAR: D-PAD + SHIN-CHAN EMOTES + INTERACT PROMPT */}
-      <footer className="hud-bottom">
-        <div className="dpad-card" aria-label="Movement controls">
-          <div className="dpad-grid">
-            <div className="dpad-key empty" />
-            <button
-              id="dpad-up"
-              className="dpad-key"
-              onPointerDown={() => setPad('up', true)}
-              onPointerUp={() => setPad('up', false)}
-              onPointerLeave={() => setPad('up', false)}
-              aria-label="Walk forward"
-            >
-              W
+      <footer className="controls">
+        <div className="pad" role="group" aria-label="移动">
+          {directions.map(([dir, label, Icon]) => (
+            <button key={dir} id={'dpad-' + dir} aria-label={label}
+              onPointerDown={event => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                virtualPadRef.current[dir] = true;
+              }}
+              onLostPointerCapture={() => { virtualPadRef.current[dir] = false; }}
+              onPointerCancel={() => { virtualPadRef.current[dir] = false; }}>
+              <Icon />
             </button>
-            <div className="dpad-key empty" />
-            <button
-              id="dpad-left"
-              className="dpad-key"
-              onPointerDown={() => setPad('left', true)}
-              onPointerUp={() => setPad('left', false)}
-              onPointerLeave={() => setPad('left', false)}
-              aria-label="Walk left"
-            >
-              A
-            </button>
-            <button
-              id="dpad-down"
-              className="dpad-key"
-              onPointerDown={() => setPad('down', true)}
-              onPointerUp={() => setPad('down', false)}
-              onPointerLeave={() => setPad('down', false)}
-              aria-label="Walk backward"
-            >
-              S
-            </button>
-            <button
-              id="dpad-right"
-              className="dpad-key"
-              onPointerDown={() => setPad('right', true)}
-              onPointerUp={() => setPad('right', false)}
-              onPointerLeave={() => setPad('right', false)}
-              aria-label="Walk right"
-            >
-              D
-            </button>
-          </div>
-          <div className="dpad-hint">WASD / Click floor · Space Jump</div>
+          ))}
         </div>
-
-        <div className="center-dock">
-          {nearbyInteractable && !isCustomModel && (
-            <button
-              id="btn-context-interact"
-              className="interact-banner"
-              onClick={onTriggerInteract}
-            >
-              <span className="keycap">E</span>
-              <Sparkles size={15} />
-              <span>
-                {nearbyInteractable.zhLabel} ({nearbyInteractable.label})
-              </span>
+        <div className="actions raised" role="group" aria-label="小新动作">
+          {actions.map(([id, label], i) => (
+            <button aria-label={label} id={'btn-emote-' + id} key={id} aria-pressed={activeEmote === id} onClick={() => onTriggerEmote(id)}>
+              <kbd>{i + 1}</kbd><ActionSticker action={id} /><span>{label}</span>
             </button>
-          )}
-
-          <div className="emote-dock" role="group" aria-label="Shin-chan actions">
-            <button
-              id="btn-emote-beam"
-              className={`emote-btn ${activeEmote === 'beam' ? 'active' : ''}`}
-              onClick={() => onTriggerEmote('beam')}
-            >
-              <span className="emote-num">1</span>
-              <span>⚡</span>
-              <span className="emote-label">动感光波</span>
-            </button>
-            <button
-              id="btn-emote-butt"
-              className={`emote-btn ${activeEmote === 'butt' ? 'active' : ''}`}
-              onClick={() => onTriggerEmote('butt')}
-            >
-              <span className="emote-num">2</span>
-              <span>🍑</span>
-              <span className="emote-label">屁屁舞</span>
-            </button>
-            <button
-              id="btn-emote-chocobi"
-              className={`emote-btn ${activeEmote === 'chocobi' ? 'active' : ''}`}
-              onClick={() => onTriggerEmote('chocobi')}
-            >
-              <span className="emote-num">3</span>
-              <span>⭐</span>
-              <span className="emote-label">吃巧克比</span>
-            </button>
-            <button
-              id="btn-emote-shiro"
-              className={`emote-btn ${activeEmote === 'callShiro' ? 'active' : ''}`}
-              onClick={() => onTriggerEmote('callShiro')}
-            >
-              <span className="emote-num">4</span>
-              <span>🐶</span>
-              <span className="emote-label">叫小白</span>
-            </button>
-          </div>
+          ))}
         </div>
-
-        <div className="bottom-right-meta">
-          <div className="status-chip">Drag to Orbit · Scroll to Zoom · Click Objects</div>
+        <div className="play">
+          <button className="jump raised" title="跳跃（空格）" onClick={() => { virtualPadRef.current.jump = true; }}>
+            <ArrowBigUpDash />跳跃
+          </button>
+          {nearbyInteractable && !isCustomModel &&
+            <button id="btn-context-interact" className="interact raised" onClick={onTriggerInteract}>
+              <Hand /><span>{nearbyInteractable.zhLabel}</span><kbd>E</kbd>
+            </button>}
         </div>
       </footer>
-
-      {/* CUSTOM .GLB LOADER MODAL */}
-      {showGlbModal && (
-        <div className="modal-backdrop" onClick={() => setShowGlbModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2 className="modal-title">Import Custom House .GLB</h2>
-              <button
-                className="modal-close"
-                onClick={() => setShowGlbModal(false)}
-                aria-label="Close modal"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <p className="modal-body">
-              By default, this app loads our custom Blender-built <strong>Nohara House</strong>{' '}
-              (<code>public/models/nohara-house.glb</code>) with cutaway floors, interactive TV,
-              sliding doors, and Shiro. You can also preview any local <code>.glb</code> model
-              (e.g. exported from Blender or downloaded from Sketchfab) right here and walk
-              Shin-chan around it!
-            </p>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".glb,.gltf"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onUploadCustomGlb(file);
-                  setShowGlbModal(false);
-                }
-              }}
-            />
-            <div className="upload-zone" onClick={() => fileInputRef.current?.click()}>
-              <Upload size={22} />
-              <span>Click to choose a .glb file from your computer</span>
-            </div>
-            <div className="modal-actions">
-              {isCustomModel && (
-                <button
-                  className="btn-secondary"
-                  onClick={() => {
-                    onResetDefaultGlb();
-                    setShowGlbModal(false);
-                  }}
-                >
-                  Restore Blender Nohara House
-                </button>
-              )}
-              <button className="btn-primary" onClick={() => setShowGlbModal(false)}>
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
