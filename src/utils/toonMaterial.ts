@@ -4,11 +4,11 @@ import type { VisualStyle } from '../types/world';
 let cachedGradientMap: THREE.DataTexture | null = null;
 
 /**
- * Generates a crisp 4-step anime cel-shading gradient map for MeshToonMaterial.
+ * Generates a bright, warm 3-band anime cel-shading gradient map (no muddy dark shadows!).
  */
 export function getAnimeGradientMap(): THREE.DataTexture {
   if (cachedGradientMap) return cachedGradientMap;
-  const colors = new Uint8Array([92, 148, 212, 255]);
+  const colors = new Uint8Array([142, 206, 255]);
   const tex = new THREE.DataTexture(colors, colors.length, 1, THREE.RedFormat);
   tex.minFilter = THREE.NearestFilter;
   tex.magFilter = THREE.NearestFilter;
@@ -24,7 +24,6 @@ const toonMaterials = new WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>
 function toToonMaterial(src: THREE.Material): THREE.Material {
   if (!(src instanceof THREE.MeshStandardMaterial)) return src;
 
-  // Keep transparent glass & water as glossy standard materials so reflections feel fresh
   if (src.transparent && src.opacity < 0.85) {
     return src;
   }
@@ -44,11 +43,154 @@ function toToonMaterial(src: THREE.Material): THREE.Material {
 }
 
 /**
+ * Custom inverted-hull vertex-extrusion shader material for razor-sharp 2D-in-3D anime ink outlines
+ * (just like Crayon Shin-chan: Shiro and the Coal Town!).
+ */
+function createHullOutlineMaterial(thickness: number, colorHex: string): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uThickness: { value: thickness },
+      uColor: { value: new THREE.Color(colorHex) },
+    },
+    vertexShader: `
+      uniform float uThickness;
+      void main() {
+        vec3 extruded = position + normalize(normal) * uThickness;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(extruded, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      void main() {
+        gl_FragColor = vec4(uColor, 1.0);
+      }
+    `,
+    side: THREE.BackSide,
+    depthWrite: true,
+  });
+}
+
+const OUTLINE_MESH_TAG = '__anime_outline__';
+
+/**
+ * Attaches crisp inverted-hull ink outlines onto smooth character meshes (Shin-chan & Shiro),
+ * skipping small facial features (eyes, eyebrows, blush, mouth) so the face stays super clean.
+ */
+export function attachCharacterOutlines(
+  root: THREE.Object3D,
+  enabled: boolean,
+  thickness = 0.0085,
+  colorHex = '#241913'
+) {
+  const skipPrefixes = [
+    'Eye',
+    'Blush',
+    'Mouth',
+    'Nose',
+    'Sideburn',
+    'Finger',
+    'Thumb',
+    'Collar_Tag',
+    'Shirt_Belly',
+    'Shirt_Collar',
+    'Butt_',
+  ];
+
+  // Toggle existing outline meshes if already attached
+  let foundExisting = false;
+  root.traverse((obj) => {
+    if (obj.userData?.[OUTLINE_MESH_TAG]) {
+      obj.visible = enabled;
+      foundExisting = true;
+    }
+  });
+  if (foundExisting) return;
+
+  const outlineMat = createHullOutlineMaterial(thickness, colorHex);
+  const targets: THREE.Mesh[] = [];
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData?.[OUTLINE_MESH_TAG]) return;
+    if (skipPrefixes.some((p) => obj.name.startsWith(p))) return;
+    targets.push(obj);
+  });
+
+  for (const mesh of targets) {
+    const hull = new THREE.Mesh(mesh.geometry, outlineMat);
+    hull.name = `${mesh.name}_Outline`;
+    hull.userData = { [OUTLINE_MESH_TAG]: true };
+    hull.castShadow = false;
+    hull.receiveShadow = false;
+    hull.visible = enabled;
+    mesh.add(hull);
+  }
+}
+
+/**
+ * Attaches delicate hand-drawn sepia-ink architectural edge lines onto house structures in Anime Toon mode.
+ */
+export function attachHouseLinework(root: THREE.Object3D, enabled: boolean) {
+  let foundExisting = false;
+  root.traverse((obj) => {
+    if (obj.userData?.[OUTLINE_MESH_TAG]) {
+      obj.visible = enabled;
+      foundExisting = true;
+    }
+  });
+  if (foundExisting) return;
+
+  const skipPrefixes = [
+    'Sakura_',
+    'Shrub_',
+    'Flower_',
+    'Yard_Grass',
+    'Front_Road',
+    'Road_Dash',
+    'StepStone',
+    'Ground_Sub',
+    'Dog_Kibble',
+    'LivingRoom_TV_Screen',
+    'Balc_Bar',
+    'Picket',
+  ];
+
+  const lineMat = new THREE.LineBasicMaterial({
+    color: '#463224',
+    transparent: true,
+    opacity: 0.28,
+  });
+
+  const targets: THREE.Mesh[] = [];
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData?.[OUTLINE_MESH_TAG]) return;
+    if (skipPrefixes.some((p) => obj.name.startsWith(p))) return;
+    const mat = obj.material as THREE.MeshStandardMaterial;
+    if (mat && mat.transparent && mat.opacity < 0.8) return;
+    targets.push(obj);
+  });
+
+  for (const mesh of targets) {
+    const edges = new THREE.EdgesGeometry(mesh.geometry, 32);
+    if (edges.attributes.position.count === 0) {
+      edges.dispose();
+      continue;
+    }
+    const line = new THREE.LineSegments(edges, lineMat);
+    line.name = `${mesh.name}_InkEdge`;
+    line.userData = { [OUTLINE_MESH_TAG]: true };
+    line.visible = enabled;
+    mesh.add(line);
+  }
+}
+
+/**
  * Switches a GLTF scene between crisp anime cel-shaded MeshToonMaterial and warm PBR MeshStandardMaterial.
  */
 export function applyVisualStyle(root: THREE.Object3D, style: VisualStyle, skipNames?: Set<string>) {
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData?.[OUTLINE_MESH_TAG]) return;
     if (skipNames?.has(obj.name)) return;
 
     if (!originalMaterials.has(obj)) {

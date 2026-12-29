@@ -1,8 +1,11 @@
-"""Shared Blender 4.0 helper utilities for building stylized anime 3D assets."""
+"""Shared Blender 4.0 helper utilities with UV mapping, textured Principled BSDF, subdivision, and glTF export."""
 import math
+import os
 import bpy
 import bmesh
-from mathutils import Vector, Euler
+from mathutils import Vector
+
+TEX_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "textures")
 
 
 def clear_scene():
@@ -27,16 +30,20 @@ def hex_to_rgba(hex_str, alpha=1.0):
 _MAT_CACHE = {}
 
 
+def clear_mat_cache():
+    _MAT_CACHE.clear()
+
+
 def make_mat(
     name,
     color_hex,
-    roughness=0.65,
+    roughness=0.68,
     metallic=0.0,
     alpha=1.0,
     emission_hex=None,
     emission_strength=0.0,
 ):
-    """Create or reuse a Principled BSDF material compatible with Blender 4.0 + glTF."""
+    """Create or reuse a Principled BSDF solid-color material compatible with Blender 4.0 + glTF."""
     if name in _MAT_CACHE and name in bpy.data.materials:
         return bpy.data.materials[name]
 
@@ -63,8 +70,84 @@ def make_mat(
     return mat
 
 
-def clear_mat_cache():
-    _MAT_CACHE.clear()
+def make_textured_mat(name, texture_filename, roughness=0.78, metallic=0.0, uv_scale=(1.0, 1.0)):
+    """Create a Principled BSDF material backed by a packed PNG texture with optional UV tiling."""
+    if name in _MAT_CACHE and name in bpy.data.materials:
+        return bpy.data.materials[name]
+
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Metallic"].default_value = metallic
+
+    img_path = os.path.join(TEX_DIR, texture_filename)
+    img = bpy.data.images.load(img_path, check_existing=True)
+    img.pack()
+
+    tex_node = nodes.new("ShaderNodeTexImage")
+    tex_node.image = img
+    links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+
+    if uv_scale != (1.0, 1.0):
+        tc = nodes.new("ShaderNodeTexCoord")
+        mp = nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (uv_scale[0], uv_scale[1], 1.0)
+        links.new(tc.outputs["UV"], mp.inputs["Vector"])
+        links.new(mp.outputs["Vector"], tex_node.inputs["Vector"])
+
+    _MAT_CACHE[name] = mat
+    return mat
+
+
+def apply_box_uv(obj, scale=0.5):
+    """Apply clean world-proportional cubic/box UV projection onto any mesh via bmesh."""
+    mesh = obj.data
+    if not mesh or not hasattr(mesh, "polygons"):
+        return
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    uv_layer = bm.loops.layers.uv.verify()
+    for face in bm.faces:
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for loop in face.loops:
+            co = loop.vert.co
+            if az >= ax and az >= ay:
+                u, v = co.x * scale, co.y * scale
+            elif ax >= ay and ax >= az:
+                u, v = co.y * scale, co.z * scale
+            else:
+                u, v = co.x * scale, co.z * scale
+            loop[uv_layer].uv = (u, v)
+    bm.to_mesh(mesh)
+    bm.free()
+
+
+def apply_planar_face_uv(obj):
+    """Map [0..1] UVs onto a rectangular sign/plaque box cleanly."""
+    mesh = obj.data
+    if not mesh or not hasattr(mesh, "polygons"):
+        return
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    uv_layer = bm.loops.layers.uv.verify()
+    xs = [v.co.x for v in bm.verts]
+    zs = [v.co.z for v in bm.verts]
+    min_x, max_x = min(xs), max(xs)
+    min_z, max_z = min(zs), max(zs)
+    dx = max(0.0001, max_x - min_x)
+    dz = max(0.0001, max_z - min_z)
+    for face in bm.faces:
+        for loop in face.loops:
+            co = loop.vert.co
+            u = (co.x - min_x) / dx
+            v = (co.z - min_z) / dz
+            loop[uv_layer].uv = (u, v)
+    bm.to_mesh(mesh)
+    bm.free()
 
 
 def make_empty(name, location=(0, 0, 0), parent=None):
@@ -90,6 +173,14 @@ def set_smooth(obj, smooth=True):
         poly.use_smooth = smooth
 
 
+def add_subsurf(obj, levels=2):
+    mod = obj.modifiers.new(name="Subsurf", type="SUBSURF")
+    mod.levels = levels
+    mod.render_levels = levels
+    set_smooth(obj, True)
+    return mod
+
+
 def add_box(
     name,
     size,
@@ -99,8 +190,9 @@ def add_box(
     parent=None,
     bevel=0.0,
     bevel_segments=2,
+    uv_scale=0.5,
 ):
-    """Add a box of exact dimensions (sx, sy, sz) centered at location."""
+    """Add a UV-mapped box of exact dimensions (sx, sy, sz) centered at location."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -125,14 +217,13 @@ def add_box(
     bm.to_mesh(mesh)
     bm.free()
 
+    apply_box_uv(obj, scale=uv_scale)
     obj.location = location
     obj.rotation_euler = rotation
     if mat:
         assign_mat(obj, mat)
     if parent:
         obj.parent = parent
-    if bevel > 0.0:
-        set_smooth(obj, False)
     return obj
 
 
@@ -147,11 +238,13 @@ def add_box_bounds(
     mat=None,
     parent=None,
     bevel=0.0,
+    uv_scale=0.5,
 ):
-    """Add a box specified by min/max bounds."""
     sx, sy, sz = abs(x1 - x0), abs(y1 - y0), abs(z1 - z0)
     cx, cy, cz = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
-    return add_box(name, (sx, sy, sz), (cx, cy, cz), mat=mat, parent=parent, bevel=bevel)
+    return add_box(
+        name, (sx, sy, sz), (cx, cy, cz), mat=mat, parent=parent, bevel=bevel, uv_scale=uv_scale
+    )
 
 
 def add_cylinder(
@@ -160,11 +253,12 @@ def add_cylinder(
     depth,
     location=(0, 0, 0),
     rotation=(0, 0, 0),
-    segments=20,
+    segments=24,
     mat=None,
     parent=None,
     radius_top=None,
     smooth=True,
+    uv_scale=0.5,
 ):
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
@@ -184,6 +278,7 @@ def add_cylinder(
     bm.to_mesh(mesh)
     bm.free()
 
+    apply_box_uv(obj, scale=uv_scale)
     obj.location = location
     obj.rotation_euler = rotation
     if mat:
@@ -200,8 +295,8 @@ def add_sphere(
     location=(0, 0, 0),
     scale=(1, 1, 1),
     rotation=(0, 0, 0),
-    segments=24,
-    rings=16,
+    segments=28,
+    rings=18,
     mat=None,
     parent=None,
     smooth=True,
@@ -239,8 +334,8 @@ def add_prism_roof(
     parent=None,
     hip_inset_x=0.0,
     hip_inset_y=0.0,
+    uv_scale=0.45,
 ):
-    """Create a Japanese hipped or gabled roof prism with optional ridge inset."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -251,26 +346,27 @@ def add_prism_roof(
     ry = max(0.02, hy - hip_inset_y)
 
     verts = [
-        (-hx, -hy, 0.0),  # 0 bottom FL
-        (hx, -hy, 0.0),   # 1 bottom FR
-        (hx, hy, 0.0),    # 2 bottom BR
-        (-hx, hy, 0.0),   # 3 bottom BL
-        (-rx, -ry, height_z),  # 4 top FL
-        (rx, -ry, height_z),   # 5 top FR
-        (rx, ry, height_z),    # 6 top BR
-        (-rx, ry, height_z),   # 7 top BL
+        (-hx, -hy, 0.0),
+        (hx, -hy, 0.0),
+        (hx, hy, 0.0),
+        (-hx, hy, 0.0),
+        (-rx, -ry, height_z),
+        (rx, -ry, height_z),
+        (rx, ry, height_z),
+        (-rx, ry, height_z),
     ]
     faces = [
-        (0, 3, 2, 1),  # bottom
-        (4, 5, 6, 7),  # top
-        (0, 1, 5, 4),  # front slope
-        (1, 2, 6, 5),  # right slope
-        (2, 3, 7, 6),  # back slope
-        (3, 0, 4, 7),  # left slope
+        (0, 3, 2, 1),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (1, 2, 6, 5),
+        (2, 3, 7, 6),
+        (3, 0, 4, 7),
     ]
     mesh.from_pydata(verts, [], faces)
     mesh.update()
 
+    apply_box_uv(obj, scale=uv_scale)
     obj.location = location
     if mat:
         assign_mat(obj, mat)
@@ -288,8 +384,8 @@ def add_gable_roof(
     location=(0, 0, 0),
     mat=None,
     parent=None,
+    uv_scale=0.5,
 ):
-    """Create a solid triangular gable roof prism."""
     mesh = bpy.data.meshes.new(name + "_Mesh")
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -331,6 +427,7 @@ def add_gable_roof(
     mesh.from_pydata(verts, [], faces)
     mesh.update()
 
+    apply_box_uv(obj, scale=uv_scale)
     obj.location = location
     if mat:
         assign_mat(obj, mat)

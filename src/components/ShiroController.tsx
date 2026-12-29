@@ -4,7 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
 import type { VisualStyle } from '../types/world';
 import type { ShinchanStateRef } from './ShinchanController';
-import { applyVisualStyle } from '../utils/toonMaterial';
+import { applyVisualStyle, attachCharacterOutlines } from '../utils/toonMaterial';
 
 interface ShiroControllerProps {
   visualStyle: VisualStyle;
@@ -51,6 +51,7 @@ export function ShiroController({
 
   useEffect(() => {
     applyVisualStyle(scene, visualStyle);
+    attachCharacterOutlines(scene, visualStyle === 'toon', 0.007, '#241812');
   }, [scene, visualStyle]);
 
   const isSpinning = performance.now() < spinUntil;

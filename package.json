@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "build:models": "blender --background --python blender/build_nohara_house.py && blender --background --python blender/build_shinchan.py && blender --background --python blender/build_shiro.py",
+    "build:models": "python3 blender/generate_textures.py && blender --background --python blender/build_nohara_house.py && blender --background --python blender/build_shinchan.py && blender --background --python blender/build_shiro.py",
     "lint": "oxlint",
     "preview": "vite preview"
   },

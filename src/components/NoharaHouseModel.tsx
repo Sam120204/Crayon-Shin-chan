@@ -9,7 +9,7 @@ import type {
   VisualStyle,
   WorldInteractions,
 } from '../types/world';
-import { applyVisualStyle } from '../utils/toonMaterial';
+import { applyVisualStyle, attachHouseLinework } from '../utils/toonMaterial';
 import { ActionKamenTVTexture } from '../utils/tvTexture';
 
 interface NoharaHouseModelProps {
@@ -180,11 +180,14 @@ export function NoharaHouseModel({
     }
   }, [scene]);
 
-  // Apply Anime Toon vs Stylized 3D shading
+  // Apply Anime Toon vs Stylized 3D shading + hand-drawn architectural ink linework
   useEffect(() => {
     const skip = new Set(['LivingRoom_TV_Screen']);
     applyVisualStyle(scene, visualStyle, skip);
-  }, [scene, visualStyle]);
+    if (!isCustomModel) {
+      attachHouseLinework(scene, visualStyle === 'toon');
+    }
+  }, [scene, visualStyle, isCustomModel]);
 
   // Toggle cutaway roofs / 2nd floor visibility
   useEffect(() => {
