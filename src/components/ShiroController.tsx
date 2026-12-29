@@ -4,7 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import { Html, useGLTF } from '@react-three/drei';
 import type { VisualStyle } from '../types/world';
 import type { ShinchanStateRef } from './ShinchanController';
-import { applyVisualStyle, attachCharacterOutlines } from '../utils/toonMaterial';
+import { applyVisualStyle } from '../utils/toonMaterial';
 
 interface ShiroControllerProps {
   visualStyle: VisualStyle;
@@ -13,7 +13,7 @@ interface ShiroControllerProps {
   onPetShiro: () => void;
 }
 
-const SHIRO_POS: [number, number, number] = [-3.9, 0.035, 4.18];
+const SHIRO_POS: [number, number, number] = [-3.35, 0.035, 4.25];
 
 export function ShiroController({
   visualStyle,
@@ -30,6 +30,12 @@ export function ShiroController({
       if (obj instanceof THREE.Mesh) {
         obj.castShadow = true;
         obj.receiveShadow = true;
+        const mat = obj.material as THREE.MeshStandardMaterial;
+        if (mat?.map) {
+          mat.map.wrapS = THREE.RepeatWrapping;
+          mat.map.wrapT = THREE.ClampToEdgeWrapping;
+          mat.map.needsUpdate = true;
+        }
       }
     });
     return cloned;
@@ -39,6 +45,8 @@ export function ShiroController({
     body?: THREE.Object3D;
     head?: THREE.Object3D;
     tail?: THREE.Object3D;
+    earL?: THREE.Object3D;
+    earR?: THREE.Object3D;
   }>({});
 
   useEffect(() => {
@@ -46,12 +54,13 @@ export function ShiroController({
       body: scene.getObjectByName('Shiro_Body'),
       head: scene.getObjectByName('Shiro_Head'),
       tail: scene.getObjectByName('Shiro_Tail'),
+      earL: scene.getObjectByName('Shiro_Ear_L'),
+      earR: scene.getObjectByName('Shiro_Ear_R'),
     };
   }, [scene]);
 
   useEffect(() => {
     applyVisualStyle(scene, visualStyle);
-    attachCharacterOutlines(scene, visualStyle === 'toon', 0.007, '#241812');
   }, [scene, visualStyle]);
 
   const isSpinning = performance.now() < spinUntil;
@@ -65,9 +74,9 @@ export function ShiroController({
 
     const spinning = performance.now() < spinUntil;
 
-    // Wagging cotton-puff tail!
+    // Happy wagging curled fluffy comma tail!
     if (tail) {
-      tail.rotation.y = Math.sin(t * (spinning ? 26 : 11)) * 0.55;
+      tail.rotation.y = Math.sin(t * (spinning ? 26 : 10)) * 0.45;
     }
 
     if (spinning) {
@@ -75,7 +84,7 @@ export function ShiroController({
       grp.rotation.y += dt * 16;
       grp.position.y = SHIRO_POS[1] + Math.abs(Math.sin(t * 14)) * 0.22;
       if (body) {
-        body.scale.set(1.22, 1.18, 1.22);
+        body.scale.set(1.2, 1.15, 1.2);
       }
     } else {
       grp.position.y = THREE.MathUtils.lerp(grp.position.y, SHIRO_POS[1], 10 * dt);
@@ -87,14 +96,15 @@ export function ShiroController({
       const shinPos = shinchanStateRef.current.position;
       const dist = Math.hypot(shinPos.x - SHIRO_POS[0], shinPos.z - SHIRO_POS[2]);
       const targetYaw =
-        dist < 5.5 ? Math.atan2(shinPos.x - SHIRO_POS[0], shinPos.z - SHIRO_POS[2]) : 0.45;
+        dist < 5.5 ? Math.atan2(shinPos.x - SHIRO_POS[0], shinPos.z - SHIRO_POS[2]) : 0.35;
       let diff = targetYaw - grp.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       grp.rotation.y += diff * Math.min(1, 4.5 * dt);
 
+      // Cute curious head tilt just like the reference image!
       if (head) {
-        head.rotation.z = Math.sin(t * 3.2) * 0.08;
+        head.rotation.z = -0.14 + Math.sin(t * 2.4) * 0.07;
       }
     }
   });
@@ -103,6 +113,7 @@ export function ShiroController({
     <group
       ref={groupRef}
       position={SHIRO_POS}
+      scale={1.15}
       onClick={(e) => {
         e.stopPropagation();
         onPetShiro();

@@ -175,7 +175,7 @@ export const INTERACTABLES: InteractableSpot[] = [
     id: 'shiro',
     label: 'Shiro (Cotton Candy!)',
     zhLabel: '摸摸小白 · 变棉花糖',
-    position: [-3.9, 0.03, 4.15],
+    position: [-3.35, 0.03, 4.25],
     radius: 2.2,
   },
   {
