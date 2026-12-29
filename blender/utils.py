@@ -102,6 +102,61 @@ def make_textured_mat(name, texture_filename, roughness=0.78, metallic=0.0, uv_s
     return mat
 
 
+def make_pbr_mat(name, base_name, normal_strength=0.85, uv_scale=(1.0, 1.0)):
+    """Create a full coupled PBR Principled BSDF material (Albedo + Normal + glTF ORM) with zero hardcoded roughness constants."""
+    if name in _MAT_CACHE and name in bpy.data.materials:
+        return bpy.data.materials[name]
+
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+
+    vec_out = None
+    if uv_scale != (1.0, 1.0):
+        tc = nodes.new("ShaderNodeTexCoord")
+        mp = nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (uv_scale[0], uv_scale[1], 1.0)
+        links.new(tc.outputs["UV"], mp.inputs["Vector"])
+        vec_out = mp.outputs["Vector"]
+
+    def _load_tex(fname, colorspace="sRGB"):
+        img = bpy.data.images.load(os.path.join(TEX_DIR, fname), check_existing=True)
+        img.colorspace_settings.name = colorspace
+        img.pack()
+        node = nodes.new("ShaderNodeTexImage")
+        node.image = img
+        if vec_out is not None:
+            links.new(vec_out, node.inputs["Vector"])
+        return node
+
+    # 1) Albedo (Base Color)
+    alb_node = _load_tex(f"{base_name}.png", "sRGB")
+    links.new(alb_node.outputs["Color"], bsdf.inputs["Base Color"])
+
+    # 2) Packed glTF ORM (R=AO, G=Roughness, B=Metallic)
+    orm_path = os.path.join(TEX_DIR, f"{base_name}_orm.png")
+    if os.path.exists(orm_path):
+        orm_node = _load_tex(f"{base_name}_orm.png", "Non-Color")
+        sep = nodes.new("ShaderNodeSeparateColor")
+        links.new(orm_node.outputs["Color"], sep.inputs["Color"])
+        links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+        links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    # 3) Coupled Tangent-Space Normal Map
+    nrm_path = os.path.join(TEX_DIR, f"{base_name}_normal.png")
+    if os.path.exists(nrm_path):
+        nrm_node = _load_tex(f"{base_name}_normal.png", "Non-Color")
+        nrm_map = nodes.new("ShaderNodeNormalMap")
+        nrm_map.inputs["Strength"].default_value = normal_strength
+        links.new(nrm_node.outputs["Color"], nrm_map.inputs["Color"])
+        links.new(nrm_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+    _MAT_CACHE[name] = mat
+    return mat
+
+
 def apply_box_uv(obj, scale=0.5):
     """Apply clean world-proportional cubic/box UV projection onto any mesh via bmesh."""
     mesh = obj.data

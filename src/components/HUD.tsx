@@ -184,15 +184,15 @@ export function HUD({
             </button>
           </div>
 
-          {/* Anime Toon vs Stylized 3D Toggle */}
+          {/* Cinematic PBR vs Anime Toon Toggle */}
           <button
             id="btn-style-toggle"
             className="icon-action-btn"
             onClick={() => onChangeVisualStyle(visualStyle === 'toon' ? 'stylized' : 'toon')}
-            title="Switch between Anime Cel-Shaded Toon and Soft 3D materials"
+            title="Switch between Cinematic Coupled-PBR and Anime Cel-Shaded Toon rendering"
           >
             <Palette size={14} />
-            <span>{visualStyle === 'toon' ? 'Anime Toon' : 'Soft 3D'}</span>
+            <span>{visualStyle === 'toon' ? 'Anime Toon' : 'Cinematic PBR'}</span>
           </button>
 
           {/* Load Custom GLB (e.g. Sketchfab) */}

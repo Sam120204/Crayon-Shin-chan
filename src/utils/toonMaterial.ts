@@ -31,6 +31,8 @@ function toToonMaterial(src: THREE.Material): THREE.Material {
   const toon = new THREE.MeshToonMaterial({
     color: src.color.clone(),
     map: src.map,
+    normalMap: src.normalMap,
+    normalScale: src.normalScale ? src.normalScale.clone().multiplyScalar(0.55) : new THREE.Vector2(0.5, 0.5),
     emissive: src.emissive ? src.emissive.clone() : new THREE.Color(0x000000),
     emissiveIntensity: src.emissiveIntensity ?? 1,
     gradientMap: getAnimeGradientMap(),

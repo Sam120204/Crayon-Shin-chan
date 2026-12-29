@@ -24,6 +24,8 @@ import {
 import { ShiroController } from './components/ShiroController';
 import { CameraRig } from './components/CameraRig';
 import { SceneEnvironment } from './components/SceneEnvironment';
+import { WetGroundReflector } from './components/WetGroundReflector';
+import { PostFX } from './components/PostFX';
 import { HUD } from './components/HUD';
 
 /** Throttled sensor inside Canvas that reports Shin-chan's current room & nearest interactable */
@@ -98,7 +100,7 @@ export function App() {
   const [cutaway, setCutaway] = useState<CutawayMode>('full');
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('morning');
-  const [visualStyle, setVisualStyle] = useState<VisualStyle>('toon');
+  const [visualStyle, setVisualStyle] = useState<VisualStyle>('stylized');
   const [currentRoom, setCurrentRoom] = useState<RoomPreset>(ROOM_PRESETS[0]);
   const [nearbyInteractable, setNearbyInteractable] = useState<InteractableSpot | null>(null);
 
@@ -280,9 +282,9 @@ export function App() {
       <div className="canvas-layer">
         <Canvas
           shadows
-          dpr={[1, 2]}
+          dpr={[1, 1.5]}
           camera={{ position: [-4.8, 9.0, 21.0], fov: 44, near: 0.1, far: 140 }}
-          gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.04 }}
+          gl={{ antialias: true, toneMapping: THREE.NoToneMapping }}
         >
           <SceneEnvironment timeOfDay={timeOfDay} />
 
@@ -322,6 +324,12 @@ export function App() {
             )}
           </Suspense>
 
+          {!isCustomModel && (
+            <Suspense fallback={null}>
+              <WetGroundReflector timeOfDay={timeOfDay} />
+            </Suspense>
+          )}
+
           <WalkDestinationRing target={walkTarget} />
 
           <CameraRig
@@ -335,6 +343,8 @@ export function App() {
             onRoomChange={handleRoomDetected}
             onNearbyChange={setNearbyInteractable}
           />
+
+          <PostFX timeOfDay={timeOfDay} />
         </Canvas>
       </div>
 

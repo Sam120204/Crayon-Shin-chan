@@ -1,74 +1,99 @@
 import { useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
+import { Environment, Lightformer, ContactShadows } from '@react-three/drei';
 import type { TimeOfDay } from '../types/world';
 
 interface SceneEnvironmentProps {
   timeOfDay: TimeOfDay;
 }
 
+/**
+ * Physically motivated directional warm-key / cool-fill lighting + procedural IBL.
+ * Deliberately ZERO global <ambientLight> so shadows stay deep and micro-surface normal/roughness maps come alive.
+ */
 const THEME_CONFIG: Record<
   TimeOfDay,
   {
     skyBg: string;
     fogColor: string;
-    sunColor: string;
-    sunIntensity: number;
-    sunPos: [number, number, number];
-    ambientColor: string;
-    ambientIntensity: number;
+    keyColor: string;
+    keyIntensity: number;
+    keyPos: [number, number, number];
+    coolFillColor: string;
+    coolFillIntensity: number;
+    coolFillPos: [number, number, number];
     hemiSky: string;
     hemiGround: string;
     hemiIntensity: number;
+    envIntensity: number;
+    iblTop: string;
+    iblSun: string;
+    iblGround: string;
     cloudColor: string;
   }
 > = {
   morning: {
-    skyBg: '#A6DCFF',
-    fogColor: '#CDEAFF',
-    sunColor: '#FFF7E2',
-    sunIntensity: 2.35,
-    sunPos: [12, 18, 13],
-    ambientColor: '#FFFFFF',
-    ambientIntensity: 0.72,
-    hemiSky: '#BBE6FF',
-    hemiGround: '#82B366',
-    hemiIntensity: 0.65,
-    cloudColor: '#FFFFFF',
+    skyBg: '#8CC4EB',
+    fogColor: '#B5D7EE',
+    keyColor: '#FFE0AD',
+    keyIntensity: 3.15,
+    keyPos: [14, 12.5, 11],
+    coolFillColor: '#5C92DB',
+    coolFillIntensity: 0.58,
+    coolFillPos: [-14, 8, -10],
+    hemiSky: '#6BA7E8',
+    hemiGround: '#3E4B32',
+    hemiIntensity: 0.22,
+    envIntensity: 0.48,
+    iblTop: '#8FC2F0',
+    iblSun: '#FFE4B0',
+    iblGround: '#4A5B3E',
+    cloudColor: '#F4F2EC',
   },
   sunset: {
-    skyBg: '#F4A27E',
-    fogColor: '#F7C19A',
-    sunColor: '#FFAF6E',
-    sunIntensity: 2.15,
-    sunPos: [-16, 8.5, 11],
-    ambientColor: '#FFE1C4',
-    ambientIntensity: 0.58,
-    hemiSky: '#FFBA8F',
-    hemiGround: '#6B584B',
-    hemiIntensity: 0.55,
-    cloudColor: '#FFE3C8',
+    skyBg: '#C87858',
+    fogColor: '#D6916E',
+    keyColor: '#FF8D42',
+    keyIntensity: 3.55,
+    keyPos: [-18, 6.8, 10.5],
+    coolFillColor: '#4A6FB8',
+    coolFillIntensity: 0.68,
+    coolFillPos: [15, 9, -11],
+    hemiSky: '#5E6EA8',
+    hemiGround: '#3A2A22',
+    hemiIntensity: 0.16,
+    envIntensity: 0.42,
+    iblTop: '#566DA8',
+    iblSun: '#FF9A52',
+    iblGround: '#3F2D24',
+    cloudColor: '#F6BE98',
   },
   night: {
-    skyBg: '#1B2744',
-    fogColor: '#223154',
-    sunColor: '#9BBBF0',
-    sunIntensity: 0.85,
-    sunPos: [-10, 16, -9],
-    ambientColor: '#7591C4',
-    ambientIntensity: 0.34,
-    hemiSky: '#3A5385',
-    hemiGround: '#1D273B',
-    hemiIntensity: 0.35,
-    cloudColor: '#485E8A',
+    skyBg: '#10182C',
+    fogColor: '#16213A',
+    keyColor: '#7DA4EC',
+    keyIntensity: 1.25,
+    keyPos: [-11, 14, -9],
+    coolFillColor: '#29447A',
+    coolFillIntensity: 0.36,
+    coolFillPos: [12, 6, 12],
+    hemiSky: '#233B6B',
+    hemiGround: '#0F1522',
+    hemiIntensity: 0.1,
+    envIntensity: 0.22,
+    iblTop: '#243C6E',
+    iblSun: '#9EBDF2',
+    iblGround: '#131A29',
+    cloudColor: '#2B3B5E',
   },
 };
 
 const CLOUDS: { pos: [number, number, number]; scale: number; speed: number }[] = [
-  { pos: [-14, 11.5, -14], scale: 1.35, speed: 0.14 },
-  { pos: [2, 13.0, -18], scale: 1.65, speed: 0.1 },
-  { pos: [15, 10.8, -11], scale: 1.15, speed: 0.17 },
-  { pos: [-8, 12.2, -22], scale: 1.5, speed: 0.12 },
+  { pos: [-14, 11.5, -15], scale: 1.35, speed: 0.14 },
+  { pos: [2, 13.0, -19], scale: 1.65, speed: 0.1 },
+  { pos: [15, 10.8, -12], scale: 1.15, speed: 0.17 },
+  { pos: [-8, 12.2, -23], scale: 1.5, speed: 0.12 },
 ];
 
 export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
@@ -88,13 +113,54 @@ export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
       <color attach="background" args={[cfg.skyBg]} />
       <fog attach="fog" args={[cfg.fogColor, 26, 62]} />
 
-      <ambientLight color={cfg.ambientColor} intensity={cfg.ambientIntensity} />
+      {/* Procedural IBL Environment: drives realistic specular/metal/normal reflections with zero external HDR dependencies */}
+      <Environment resolution={256} frames={1} environmentIntensity={cfg.envIntensity}>
+        {/* Sky zenith dome */}
+        <Lightformer
+          form="ring"
+          intensity={1.5}
+          color={cfg.iblTop}
+          position={[0, 12, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          scale={22}
+        />
+        {/* Warm directional sun specular panel */}
+        <Lightformer
+          form="circle"
+          intensity={3.6}
+          color={cfg.iblSun}
+          position={cfg.keyPos}
+          scale={6}
+          target={[0, 1, 0]}
+        />
+        {/* Cool opposite sky bounce panel */}
+        <Lightformer
+          form="rect"
+          intensity={1.2}
+          color={cfg.coolFillColor}
+          position={cfg.coolFillPos}
+          scale={[18, 8, 1]}
+          target={[0, 1, 0]}
+        />
+        {/* Subtle warm-earth ground bounce */}
+        <Lightformer
+          form="rect"
+          intensity={0.55}
+          color={cfg.iblGround}
+          position={[0, -6, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          scale={[26, 26, 1]}
+        />
+      </Environment>
+
+      {/* Low-intensity sky/ground bounce only (ZERO flat ambientLight wash!) */}
       <hemisphereLight args={[cfg.hemiSky, cfg.hemiGround, cfg.hemiIntensity]} />
 
+      {/* Primary Warm Directional Key Light (raking angle wakes up normal & roughness micro-relief) */}
       <directionalLight
-        position={cfg.sunPos}
-        intensity={cfg.sunIntensity}
-        color={cfg.sunColor}
+        position={cfg.keyPos}
+        intensity={cfg.keyIntensity}
+        color={cfg.keyColor}
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-left={-13}
@@ -102,41 +168,63 @@ export function SceneEnvironment({ timeOfDay }: SceneEnvironmentProps) {
         shadow-camera-top={13}
         shadow-camera-bottom={-13}
         shadow-camera-near={1}
-        shadow-camera-far={45}
-        shadow-bias={-0.0002}
-        shadow-normalBias={0.045}
+        shadow-camera-far={46}
+        shadow-bias={-0.00018}
+        shadow-normalBias={0.038}
       />
 
-      {/* Soft Kasukabe Horizon Ground Plane extending outside the plot */}
+      {/* Secondary Cool Directional Sky Rim / Shadow Fill Light (Warm-Key vs Cool-Shadow contrast) */}
+      <directionalLight
+        position={cfg.coolFillPos}
+        intensity={cfg.coolFillIntensity}
+        color={cfg.coolFillColor}
+      />
+
+      {/* Baked Contact Ambient Occlusion tightening dark crevices under walls, car, doghouse & fence (zero per-frame cost!) */}
+      <ContactShadows
+        position={[0, 0.045, 0.3]}
+        opacity={timeOfDay === 'night' ? 0.72 : 0.56}
+        scale={21}
+        blur={1.85}
+        far={5.5}
+        resolution={512}
+        frames={1}
+        color="#140E0A"
+      />
+
+      {/* Horizon Ground Plane extending smoothly into Kasukabe fog */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.36, 0]} receiveShadow>
         <planeGeometry args={[120, 120]} />
         <meshStandardMaterial
-          color={timeOfDay === 'night' ? '#253A2E' : timeOfDay === 'sunset' ? '#95A967' : '#96CC78'}
-          roughness={0.95}
+          color={timeOfDay === 'night' ? '#18241E' : timeOfDay === 'sunset' ? '#6D7A4C' : '#73A15B'}
+          roughness={0.94}
         />
       </mesh>
 
-      {/* Sun / Moon disc in the anime sky */}
-      <mesh position={[cfg.sunPos[0] * 1.4, cfg.sunPos[1] * 1.0, cfg.sunPos[2] * -1.1]}>
-        <sphereGeometry args={[timeOfDay === 'night' ? 1.25 : 1.75, 20, 20]} />
-        <meshBasicMaterial color={timeOfDay === 'night' ? '#F5F7DC' : '#FFF4B8'} />
+      {/* Sun / Moon disc */}
+      <mesh position={[cfg.keyPos[0] * 1.35, cfg.keyPos[1] * 1.15, -24]}>
+        <sphereGeometry args={[timeOfDay === 'night' ? 1.2 : 1.7, 20, 20]} />
+        <meshBasicMaterial
+          color={timeOfDay === 'night' ? '#DCE8FF' : timeOfDay === 'sunset' ? '#FFAE66' : '#FFF1BA'}
+          toneMapped={false}
+        />
       </mesh>
 
-      {/* Stylized Crayon Shin-chan Fluffy Clouds drifting across Kasukabe sky */}
+      {/* Soft Kasukabe Clouds */}
       <group ref={cloudGroupRef}>
         {CLOUDS.map((c, idx) => (
           <group key={idx} position={c.pos} scale={c.scale}>
             <mesh position={[0, 0, 0]}>
               <sphereGeometry args={[1.25, 16, 12]} />
-              <meshBasicMaterial color={cfg.cloudColor} />
+              <meshStandardMaterial color={cfg.cloudColor} roughness={0.95} />
             </mesh>
             <mesh position={[-1.15, -0.18, 0.1]}>
               <sphereGeometry args={[0.92, 14, 12]} />
-              <meshBasicMaterial color={cfg.cloudColor} />
+              <meshStandardMaterial color={cfg.cloudColor} roughness={0.95} />
             </mesh>
             <mesh position={[1.18, -0.12, -0.1]}>
               <sphereGeometry args={[1.02, 14, 12]} />
-              <meshBasicMaterial color={cfg.cloudColor} />
+              <meshStandardMaterial color={cfg.cloudColor} roughness={0.95} />
             </mesh>
           </group>
         ))}
